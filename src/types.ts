@@ -82,7 +82,11 @@ export interface Relance {
   notes: string | null;
   updated_at: string | null;
   // Post-call enrichment (populated by W3 outbound branch)
+  // ⚠️ Depuis le 2026-11-30, la liste ne porte plus le TEXTE (`transcript` absent) mais
+  // `a_transcript` ; le texte se charge à l'ouverture (`src/lib/transcript.ts`). Tester la
+  // présence par `aUnTranscript(r)`, jamais par `r.transcript` seul.
   transcript?: string | null;
+  a_transcript?: boolean | null;
   duree_sec?: number | null;
   sentiment?: string | null;
   resultat_ia?: string | null;

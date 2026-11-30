@@ -12,11 +12,12 @@
  * La fusionner demande d'unifier les deux formes d'abord — ce n'est pas un oubli, c'est
  * une dette nommée.
  */
-import { useEffect } from 'react';
-import { X, MessageSquare } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { X, MessageSquare, Loader2 } from 'lucide-react';
 import type { Relance } from '../types';
 import { Portal } from '../lib/Portal';
 import { formatDateTime, formatDuration } from '../lib/format';
+import { aUnTranscript, chargerTranscript } from '../lib/transcript';
 
 const SENTIMENT_CONFIG: Record<string, { label: string; color: string; bg: string }> = {
   positif: { label: '😊 Positif', color: '#15803d', bg: '#dcfce7' },
@@ -50,8 +51,26 @@ function parseTranscript(raw: string | null | undefined): { role: 'agent' | 'pat
     .filter(Boolean) as { role: 'agent' | 'patient'; text: string }[];
 }
 
-export function TranscriptPanel({ relance, onClose }: { relance: Relance; onClose: () => void }) {
-  const messages = parseTranscript(relance.transcript);
+/**
+ * ⚠️ `token` : la liste des relances n'envoie plus le texte des transcripts (2026-11-30). Quand il
+ * manque mais qu'il est annoncé (`a_transcript`), le panneau le demande au serveur. Sans jeton, il
+ * se contente de ce qu'il a — c'est le cas des historiques, qui portent déjà le texte.
+ */
+export function TranscriptPanel({ relance, onClose, token }: { relance: Relance; onClose: () => void; token?: string }) {
+  const [charge, setCharge] = useState<{ id: number; texte: string | null; erreur: string } | null>(null);
+  const aCharger = !relance.transcript && relance.a_transcript === true && Boolean(token);
+  useEffect(() => {
+    if (!aCharger || !token) return;
+    let vivant = true;
+    chargerTranscript(token, relance.id).then(r => {
+      if (vivant) setCharge(r.ok ? { id: relance.id, texte: r.data, erreur: '' } : { id: relance.id, texte: null, erreur: r.erreur });
+    });
+    return () => { vivant = false; };
+  }, [aCharger, token, relance.id]);
+  // La réponse porte l'id qu'elle concerne : jamais le transcript d'une autre patiente affiché.
+  const recu = charge && charge.id === relance.id ? charge : null;
+  const enChargement = aCharger && !recu;
+  const messages = parseTranscript(relance.transcript ?? recu?.texte);
   const hasSentiment = relance.sentiment && SENTIMENT_CONFIG[relance.sentiment];
   useEffect(() => {
     const main = document.querySelector('main') as HTMLElement | null;
@@ -78,7 +97,15 @@ export function TranscriptPanel({ relance, onClose }: { relance: Relance; onClos
           </div>
         )}
         <div style={{ overflowY: 'auto', overscrollBehavior: 'contain', padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {messages.length === 0 ? (
+          {enChargement ? (
+            <p style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, padding: '40px 0', margin: 0, fontSize: 13, color: 'var(--muted)' }}>
+              <Loader2 size={15} className="animate-spin" /> Chargement du transcript…
+            </p>
+          ) : recu?.erreur ? (
+            <p style={{ textAlign: 'center', padding: '40px 0', margin: 0, fontSize: 13, color: '#b91c1c' }}>
+              Impossible de charger le transcript : {recu.erreur}.
+            </p>
+          ) : messages.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--muted)' }}>
               <MessageSquare size={28} strokeWidth={1.5} style={{ opacity: .4, marginBottom: 8 }} />
               <p style={{ fontSize: 13 }}>Transcript non disponible</p>
@@ -110,7 +137,7 @@ export function BoutonTranscript({ relance, onOuvrir, taille = 26 }: {
   onOuvrir: (r: Relance) => void;
   taille?: number;
 }) {
-  const dispo = Boolean(relance.transcript);
+  const dispo = aUnTranscript(relance);
   return (
     <button
       onClick={() => dispo && onOuvrir(relance)}

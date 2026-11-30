@@ -984,7 +984,7 @@ export function ControleJournee({ relances, enPause, motifPause, token, onRelanc
 
       {/* ⚠️ Rendus par un PORTAIL : sans lui, l'animation `fadeUp` de la vue porte un
           `transform` qui devient le bloc conteneur de tout `position: fixed`. */}
-      {transcrit && <TranscriptPanel relance={transcrit} onClose={() => setTranscrit(null)} />}
+      {transcrit && <TranscriptPanel relance={transcrit} token={token} onClose={() => setTranscrit(null)} />}
       {parcours && (
         <ParcoursPatiente token={token} ids={parcours.ids} nom={parcours.nom} onClose={fermerParcours} onRelanceMaj={onRelanceMaj} />
       )}

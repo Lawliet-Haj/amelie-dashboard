@@ -3,6 +3,7 @@ import { read, utils } from 'xlsx';
 import { ParcoursRails } from './ParcoursRails';
 import { ResultatsRecouvrement } from './ResultatsRecouvrement';
 import { ControleJournee } from './ControleJournee';
+import { aUnTranscript } from '../lib/transcript';
 import {
   railParCode, railDeRelance, railAtteint, ecritsDeRelance, lignesDuRail, etapeSuivante,
   ecartEcheance, RAILS_RELANCES, aRattraper, echeancesARattraper, type PorteeRail,
@@ -1292,8 +1293,8 @@ function CampagnesView({ batches, relances, token, onRelanceUpdate, onRelanceDel
                               </button>
                             )}
                             {r.dernier_appel && (
-                              <button onClick={() => r.transcript ? setTranscriptTarget(r) : undefined} title={r.transcript ? 'Voir le transcript' : 'Transcript en cours…'} style={{ width: 26, height: 26, borderRadius: 7, border: `1px solid ${r.transcript ? '#c7d2fe' : '#e5e7eb'}`, background: r.transcript ? '#eef2ff' : '#f9fafb', cursor: r.transcript ? 'pointer' : 'default', display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: r.transcript ? 1 : 0.45 }}>
-                                <MessageSquare size={12} style={{ color: r.transcript ? '#6366f1' : '#9ca3af' }} />
+                              <button onClick={() => aUnTranscript(r) ? setTranscriptTarget(r) : undefined} title={aUnTranscript(r) ? 'Voir le transcript' : 'Transcript en cours…'} style={{ width: 26, height: 26, borderRadius: 7, border: `1px solid ${aUnTranscript(r) ? '#c7d2fe' : '#e5e7eb'}`, background: aUnTranscript(r) ? '#eef2ff' : '#f9fafb', cursor: aUnTranscript(r) ? 'pointer' : 'default', display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: aUnTranscript(r) ? 1 : 0.45 }}>
+                                <MessageSquare size={12} style={{ color: aUnTranscript(r) ? '#6366f1' : '#9ca3af' }} />
                               </button>
                             )}
                           </div>
@@ -1329,7 +1330,7 @@ function CampagnesView({ batches, relances, token, onRelanceUpdate, onRelanceDel
           )}
         </div>
         {historyPhone && <HistoryPanel telephone={historyPhone} token={token} onClose={() => setHistoryPhone(null)} />}
-        {transcriptTarget && <TranscriptPanel relance={transcriptTarget} onClose={() => setTranscriptTarget(null)} />}
+        {transcriptTarget && <TranscriptPanel relance={transcriptTarget} token={token} onClose={() => setTranscriptTarget(null)} />}
         {editTarget && <EditModal relance={editTarget} token={token} onClose={() => setEditTarget(null)} onSaved={u => { onRelanceUpdate(editTarget.id, u); setEditTarget(null); }} />}
       </div>
     );
@@ -1810,10 +1811,10 @@ export function RecouvrementView({ user }: { user: AuthUser }) {
                               )}
                               {r.dernier_appel && (
                                 <button
-                                  onClick={() => r.transcript ? setTranscriptTarget(r) : undefined}
-                                  title={r.transcript ? 'Voir le transcript' : 'Transcript en cours de traitement…'}
-                                  style={{ width: 26, height: 26, borderRadius: 7, border: `1px solid ${r.transcript ? '#c7d2fe' : '#e5e7eb'}`, background: r.transcript ? '#eef2ff' : '#f9fafb', cursor: r.transcript ? 'pointer' : 'default', display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: r.transcript ? 1 : 0.45 }}>
-                                  <MessageSquare size={12} style={{ color: r.transcript ? '#6366f1' : '#9ca3af' }} />
+                                  onClick={() => aUnTranscript(r) ? setTranscriptTarget(r) : undefined}
+                                  title={aUnTranscript(r) ? 'Voir le transcript' : 'Transcript en cours de traitement…'}
+                                  style={{ width: 26, height: 26, borderRadius: 7, border: `1px solid ${aUnTranscript(r) ? '#c7d2fe' : '#e5e7eb'}`, background: aUnTranscript(r) ? '#eef2ff' : '#f9fafb', cursor: aUnTranscript(r) ? 'pointer' : 'default', display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: aUnTranscript(r) ? 1 : 0.45 }}>
+                                  <MessageSquare size={12} style={{ color: aUnTranscript(r) ? '#6366f1' : '#9ca3af' }} />
                                 </button>
                               )}
                             </div>
@@ -2815,7 +2816,7 @@ export function RecouvrementView({ user }: { user: AuthUser }) {
           on recharge la liste en arrière-plan sans la fermer. */}
       {showOrthop && <OrthopModal token={user.token} onClose={() => setShowOrthop(false)} onSuccess={n => { if (n > 0) setSuccessMsg(`${n} relance(s) ajoutée(s) depuis ORTHOP.`); load(); }} />}
       {editTarget && <EditModal relance={editTarget} token={user.token} onClose={() => setEditTarget(null)} onSaved={u => handleEditSaved(editTarget.id, u)} />}
-      {transcriptTarget && <TranscriptPanel relance={transcriptTarget} onClose={() => setTranscriptTarget(null)} />}
+      {transcriptTarget && <TranscriptPanel relance={transcriptTarget} token={user.token} onClose={() => setTranscriptTarget(null)} />}
       {historyPhone && <HistoryPanel telephone={historyPhone} token={user.token} onClose={() => setHistoryPhone(null)} />}
       {panneauRattrapage()}
       {batch && <BatchModal batch={batch} onClose={() => { setBatch(null); load(); }} onCancel={() => { cancelBatchRef.current = true; setBatch(p => p ? { ...p, finished: true } : p); }} />}
