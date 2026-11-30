@@ -280,8 +280,20 @@ function defaultBatchLabel(): string {
 }
 
 // ─── API ──────────────────────────────────────────────────────────────────────
+/**
+ * ⚠️⚠️ `return await r.json()`, JAMAIS `return r.json()` (corrigé le 2026-11-30). Sans `await`, une
+ * erreur pendant la LECTURE du corps échappe au `catch` : `load()` lève, `setLoading(false)` et le
+ * message d'erreur ne s'exécutent jamais, et l'écran reste VIDE, sans un mot. C'est arrivé quand la
+ * réponse a dépassé 11 Mo (6 484 relances, dont 4,4 Mo de transcripts) : 7 s de téléchargement
+ * contre un délai de 10 s qui couvre AUSSI la lecture du corps.
+ * Le délai passe à 45 s. Le vrai remède est d'alléger la réponse (transcripts chargés à la demande).
+ */
 async function fetchRelances(token: string): Promise<{ relances: Relance[]; stats: RelancesStats; batches: BatchGroup[] } | null> {
-  try { const r = await fetch(`${API_BASE}/webhook/dashboard-relances-data`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10000) }); if (!r.ok) return null; return r.json(); } catch { return null; }
+  try {
+    const r = await fetch(`${API_BASE}/webhook/dashboard-relances-data`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(45000) });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch { return null; }
 }
 async function importRelances(token: string, rows: object[], batch_id: string, batch_label: string | null): Promise<{ ok: boolean; inserted?: number; batch_id?: string }> {
   try { const r = await fetch(`${API_BASE}/webhook/dashboard-import-relances`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ rows, batch_id, batch_label }), signal: AbortSignal.timeout(20000) }); return r.json(); } catch { return { ok: false }; }
