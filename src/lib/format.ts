@@ -149,6 +149,23 @@ export function normalizePhoneFr(v: string | null | undefined): string {
   return '+33' + p;
 }
 
+/**
+ * Le numéro tel que 3CX doit le COMPOSER : format national, sans espace ni « +33 »
+ * (« +33972303786 » → « 0972303786 »). Demande du 2026-12-09.
+ * Un numéro français s'écrit en base « +33… », « 33… », « 0033… », « 0… » ou sur 9 chiffres (zéro
+ * perdu par Excel) : tous donnent « 0 » + les 9 chiffres. Un numéro étranger (+32, +41…) reste tel
+ * quel, sans espaces : le passer en « 0… » appellerait un autre abonné.
+ */
+export function telAComposer(tel: string | null | undefined): string {
+  const brut = String(tel ?? '').replace(/[\s.\-()]/g, '');
+  const c = brut.replace(/\D/g, '');
+  if (c.startsWith('0033') && c.length === 13) return '0' + c.slice(4);
+  if (c.startsWith('33') && c.length === 11) return '0' + c.slice(2);
+  if (/^0\d{9}$/.test(c)) return c;
+  if (/^[1-9]\d{8}$/.test(c) && !brut.startsWith('+')) return '0' + c;
+  return brut;
+}
+
 /** Nettoie une adresse email (l'export ORTHOP les écrit souvent en MAJUSCULES). Renvoie '' si invalide. */
 export function normalizeEmail(v: string | null | undefined): string {
   const s = String(v ?? '').trim().toLowerCase();

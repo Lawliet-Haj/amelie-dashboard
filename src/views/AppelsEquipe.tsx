@@ -17,7 +17,7 @@ import {
 } from '../lib/appelsEquipe';
 import { modeleDeRelance, modeleDuResultat, libelleModele, type ModeleMail } from '../lib/mailsEquipe';
 import { aUnTranscript } from '../lib/transcript';
-import { aujourdhuiIso, decalerJours, formatDate, formatDateLongue, formatDateTime, formatJourCourt, jourLocal } from '../lib/format';
+import { aujourdhuiIso, decalerJours, formatDate, formatDateLongue, formatDateTime, formatJourCourt, jourLocal, telAComposer } from '../lib/format';
 import {
   lireEtatEquipe, prendreDossier, libererDossier, noterAppelLance, noterResultat, leverEffet, etatVersDemo, avecLigne, ligneVersTache,
   mettreEnListeRouge, historiqueAvecEquipe, marquerOrthop,
@@ -342,7 +342,8 @@ function CarteAppel({ t, etat, moi, auj, compteur, refe, aPrendre, occupe, erreu
             </button>
             {/* ⚠️ En démonstration, l'appel est SIMULÉ (2026-12-08) : on présente l'écran avec de
                 vraies patientes, un clic ne doit pas les faire appeler par 3CX. */}
-            <a href={'tel:' + String(r.telephone).replace(/\s/g, '')}
+            {/* Format national (« 0972303786 », jamais « +33… ») : c'est ce que 3CX doit composer. */}
+            <a href={'tel:' + telAComposer(r.telephone)}
               onClick={e => { if (maquette) e.preventDefault(); const n = Date.now(); setAppelClic(n); setMaintenant(n); onAppeler(); }}
               style={boutonPrincipal} title={maquette ? 'Démonstration : l’appel est simulé, 3CX ne compose rien' : 'Ouvre l’appel dans 3CX'}>
               <Phone size={16} /> {maquette ? 'Appeler (simulé)' : 'Appeler'}
