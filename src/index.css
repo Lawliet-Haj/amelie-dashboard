@@ -440,6 +440,33 @@ tr:hover .phone-timeline-btn,
   .ctl-form { margin-left: 0; }
 }
 
+/* « Mes appels » (AppelsEquipe.tsx) : toute la largeur de l'écran. Quand la place le permet, la
+ * file à GAUCHE et la fiche d'appel à DROITE (demande du 2026-12-01) — on voit la suite pendant
+ * l'appel, et cliquer une ligne loin dans la file ouvre une fiche qui est déjà sous les yeux.
+ * La fiche est COLLÉE en haut (sticky) ; plus haute que l'écran, elle défile en elle-même plutôt
+ * que de cacher ses boutons de résultat.
+ * L'ordre du DOM reste fiche puis file : sur un écran étroit, la fiche passe au-dessus.
+ * ⚠️ Requête de CONTENEUR, comme le Contrôle : la largeur utile dépend de la barre latérale. */
+.ae-vue { container-type: inline-size; }
+.ae-deux > .ae-file { margin-top: 22px; }
+@container (min-width: 1240px) {
+  .ae-deux {
+    display: grid;
+    grid-template-columns: minmax(0, 6fr) minmax(0, 5fr);
+    grid-template-areas: "file carte";
+    gap: 20px;
+    align-items: start;
+  }
+  .ae-deux > .ae-file  { grid-area: file; }
+  .ae-deux > .ae-carte { grid-area: carte; }
+  .ae-deux > .ae-carte {
+    position: sticky; top: 12px;
+    max-height: calc(100vh - 24px); overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .ae-deux > .ae-file { margin-top: 0; }
+}
+
 /* Texte lu par les lecteurs d'écran, invisible à l'écran. */
 .sr-only {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;

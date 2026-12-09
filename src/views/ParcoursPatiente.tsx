@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { X, Phone, PhoneOff, MessageSquare, Mail, Flag, UserCheck, CheckCircle2, LogIn, Loader2, Ban, Undo2 } from 'lucide-react';
+import { X, Phone, PhoneOff, MessageSquare, Mail, Flag, UserCheck, CheckCircle2, LogIn, Loader2, Ban, Undo2, Headset } from 'lucide-react';
 import type { Relance } from '../types';
 import { Chip, Portal, TranscriptPanel } from '../ui';
-import { historiquePatiente, remettreDansLeParcours, sortirDuParcours, type LigneParcours, type LigneSortie } from '../lib/controleApi';
+import { remettreDansLeParcours, sortirDuParcours, type LigneParcours, type LigneSortie } from '../lib/controleApi';
+import { historiqueAvecEquipe } from '../lib/appelsEquipeApi';
 import { chronologie, type RecitDossier, type TypeEvenement } from '../lib/parcours';
 import { decalerJours, formatDate, formatDateTime, jourLocal } from '../lib/format';
 import { PLAFOND_TENTATIVES } from '../lib/rails';
@@ -21,13 +22,13 @@ import { PLAFOND_TENTATIVES } from '../lib/rails';
  */
 const ICONE: Record<TypeEvenement, typeof Phone> = {
   entree: LogIn, appel: Phone, 'appel-rate': PhoneOff, sms: MessageSquare, mail: Mail,
-  alerte: Flag, controle: UserCheck, orthop: CheckCircle2,
+  alerte: Flag, controle: UserCheck, orthop: CheckCircle2, equipe: Headset, sortie: Ban,
 };
 const COULEUR: Record<string, string> = {
   ok: '#15803d', ok2: '#0f766e', fort: '#6d28d9', attente: '#b45309', encours: '#1d4ed8', echec: '#b91c1c', neutre: '#64748b',
 };
 
-export function ParcoursPatiente({ token, ids, nom, onClose, onRelanceMaj }: {
+export function ParcoursPatiente({ token, ids, nom, onClose, onRelanceMaj, lectureSeule = false }: {
   token: string;
   /** Les dossiers de cette patiente — le serveur y ajoute ceux du même bénéficiaire ORTHOP. */
   ids: number[];
@@ -35,20 +36,26 @@ export function ParcoursPatiente({ token, ids, nom, onClose, onRelanceMaj }: {
   onClose: () => void;
   /** Reporte dans la liste du parent ce que le serveur a écrit (sortie / remise). */
   onRelanceMaj?: (id: number, patch: Partial<Relance>) => void;
+  /**
+   * Masque « Sortir du parcours ». ⚠️ Pour la maquette des appels de l'équipe, où rien n'est
+   * enregistré : y laisser un bouton qui ÉCRIT en production contredirait le bandeau.
+   */
+  lectureSeule?: boolean;
 }) {
   const [transcrit, setTranscrit] = useState<Relance | null>(null);
   const cle = ids.join(',');
   // La réponse porte la CLÉ qu'elle concerne : tant qu'elle ne correspond pas aux dossiers
   // demandés, on est « en chargement » — déduit, jamais l'histoire d'une autre patiente.
-  const [rep, setRep] = useState<{ cle: string; recits: RecitDossier[] | null; erreur: string } | null>(null);
+  const [rep, setRep] = useState<{ cle: string; recits: RecitDossier[] | null; erreur: string; erreurEquipe: string } | null>(null);
   /** Relit l'historique après une sortie ou une remise : c'est le serveur qui fait foi. */
   const [relecture, setRelecture] = useState(0);
 
   useEffect(() => {
     let vivant = true;
-    historiquePatiente(token, cle.split(',').map(Number)).then(r => {
+    // Avec les appels de l'équipe (« Mes appels ») : qui l'a appelée à la main, et ce qui en est sorti.
+    historiqueAvecEquipe(token, cle.split(',').map(Number)).then(r => {
       if (!vivant) return;
-      setRep(r.ok ? { cle, recits: chronologie(r.data), erreur: '' } : { cle, recits: null, erreur: r.erreur });
+      setRep(r.ok ? { cle, recits: chronologie(r.h, undefined, r.equipe), erreur: '', erreurEquipe: r.erreurEquipe } : { cle, recits: null, erreur: r.erreur, erreurEquipe: '' });
     });
     return () => { vivant = false; };
   }, [token, cle, relecture]);
@@ -107,7 +114,10 @@ export function ParcoursPatiente({ token, ids, nom, onClose, onRelanceMaj }: {
           {etat === 'erreur' && (
             <p style={{ fontSize: 13, color: '#b91c1c' }}>Impossible de charger l’historique : {erreur}.</p>
           )}
-          {etat === 'ok' && recits.length > 0 && (
+          {etat === 'ok' && courant?.erreurEquipe && (
+            <p style={{ fontSize: 12.5, color: '#b45309' }}>Les appels de l’équipe n’ont pas pu être chargés ({courant.erreurEquipe}) : ils manquent ci-dessous.</p>
+          )}
+          {etat === 'ok' && recits.length > 0 && !lectureSeule && (
             <SortieParcours token={token} lignes={recits.map(d => d.ligne)} onFait={apresSortie} />
           )}
           {etat === 'ok' && recits.length === 0 && (

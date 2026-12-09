@@ -8,13 +8,14 @@ import { Bar, Doughnut } from 'react-chartjs-2';
 import {
   Phone, AlertTriangle, Clock, Bell, RefreshCw,
   BarChart2, PhoneCall, X, MessageSquare, CheckCircle,
-  Circle, Filter, History, Users, LogOut, Search, Briefcase, Receipt, SlidersHorizontal,
+  Circle, Filter, History, Users, LogOut, Search, Briefcase, Receipt, SlidersHorizontal, Activity,
 } from 'lucide-react';
 import { useData } from './hooks/useData';
 import { useAuth } from './hooks/useAuth';
 import { UsersView } from './views/UsersView';
 import { ParametresView } from './views/ParametresView';
 import { RecouvrementView } from './views/RecouvrementView';
+import { ActiviteEquipe } from './views/PilotageEquipe';
 import { FacturationView } from './views/FacturationView';
 import type { Rappel, RecentCall } from './types';
 import { Portal } from './lib/Portal';
@@ -24,6 +25,8 @@ ChartJS.register(CategoryScale, LinearScale, BarElement, ArcElement, Tooltip, Le
 // ─── Constants ───────────────────────────────────────────────────────────────
 
 const API_BASE = 'https://n8n.srv778935.hstgr.cloud';
+/** Qui voit l'écran Paramètres : l'admin seul depuis le 2026-12-08 (voir le menu). */
+const ROLES_PARAMETRES: string[] = ['admin'];
 
 const BLUE_PALETTE = ['#2d7fc2', '#4a9dd4', '#7cb9e8', '#aad4f0', '#1a5ea0', '#93c5e0'];
 
@@ -2496,7 +2499,7 @@ function AnomaliesView({
 
 // ─── Main App ─────────────────────────────────────────────────────────────────
 
-type View = 'overview' | 'appels' | 'rappels' | 'anomalies' | 'users' | 'recouvrement' | 'facturation' | 'parametres';
+type View = 'overview' | 'appels' | 'rappels' | 'anomalies' | 'users' | 'recouvrement' | 'activite' | 'facturation' | 'parametres';
 
 export default function App() {
   const { user, login, logout }       = useAuth();
@@ -2559,11 +2562,19 @@ export default function App() {
     //    ⚠️ Le nom du rôle ne dit donc plus ce qu'il donne — d'où son libellé explicite
     //    partout où on crée ou lit un compte (`LIB_ROLE` ci-dessous, et UsersView).
     { id: 'recouvrement', label: 'Recouvrement',      icon: Briefcase,     visibleRoles: ['admin', 'recouvrement', 'facturation'] },
-    { id: 'facturation',  label: 'Facturation',        icon: Receipt,       visibleRoles: ['admin', 'facturation'] },
+    // ⚠️ MAQUETTE (parcours V2, lot 4) : les tableaux de bord des appels de l'équipe, sortis de
+    // « Mes appels » le 2026-12-03. Mêmes rôles que Recouvrement (ceux que l'action `stats`
+    // accepte) ; la vue nominative « Équipe » reste réservée à l'admin, PAR LE SERVEUR.
+    // ⚠️ (2026-12-08) Seul l'admin voit l'activité de l'équipe ; les autres ne voient que la leur :
+    // le menu et le titre le disent (« Mon activité »).
+    { id: 'activite',     label: user.role === 'admin' ? 'Activité équipe' : 'Mon activité', icon: Activity, visibleRoles: ['admin', 'recouvrement', 'facturation'] },
+    { id: 'facturation', label: 'Facturation',        icon: Receipt,       visibleRoles: ['admin', 'facturation'] },
     { id: 'users',        label: 'Utilisateurs',      icon: Users,         visibleRoles: ['admin'] },
-    // ⚠️ Visible aussi pour les rôles métier : chacun y règle SES paramètres, et le
-    // serveur refuse les autres (colonne `module`). Le masquage n'est pas la sécurité.
-    { id: 'parametres',   label: 'Paramètres',        icon: SlidersHorizontal, visibleRoles: ['admin', 'recouvrement', 'facturation'] },
+    // ⚠️ (2026-12-08) Réservé à l'ADMIN — décision de l'utilisateur. Les rôles recouvrement et
+    // facturation y réglaient jusque-là les paramètres de leur module. Le masquage n'est pas la
+    // sécurité : le serveur (W-Reglages) accepte encore leurs réglages de module — c'est aussi ce
+    // qui fait marcher les boutons de pause des écrans Recouvrement et Facturation.
+    { id: 'parametres',   label: 'Paramètres',        icon: SlidersHorizontal, visibleRoles: ROLES_PARAMETRES },
   ];
 
   const titleMap: Record<View, string> = {
@@ -2572,6 +2583,7 @@ export default function App() {
     rappels:      'Rappels',
     anomalies:    'Anomalies',
     recouvrement: 'Recouvrement',
+    activite:     user.role === 'admin' ? 'Activité de l’équipe' : 'Mon activité',
     facturation:  'Facturation',
     users:        'Utilisateurs',
     parametres:   'Paramètres',
@@ -2598,6 +2610,7 @@ export default function App() {
     anomalies:    true,
     users:        true,
     recouvrement: false,
+    activite:     false,   // son propre « Actualiser » (en réel), sur l'action `stats`
     facturation:  false,
     parametres:   false,
   };
@@ -2799,12 +2812,14 @@ export default function App() {
             les conditionner à `data` aurait vidé leur écran Paramètres. */}
         {view === 'recouvrement' ? (
           <RecouvrementView user={user} />
+        ) : view === 'activite' ? (
+          <ActiviteEquipe user={user} />
         ) : view === 'facturation' ? (
           <FacturationView user={user} />
         ) : view === 'users' ? (
           user.role === 'admin' ? <UsersView currentUser={user} /> : null
         ) : view === 'parametres' ? (
-          <ParametresView user={user} />
+          ROLES_PARAMETRES.includes(user.role) ? <ParametresView user={user} /> : null
         ) : loading && !data ? (
           <div style={{
             display: 'flex', flexDirection: 'column', alignItems: 'center',

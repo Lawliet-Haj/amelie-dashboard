@@ -268,7 +268,10 @@ export function railParCode(code: string): Rail | undefined {
  *   • `PG Cibles J7`      du cron J+7 : `date_echeance = CURRENT_DATE - 6` (écart 6).
  * Vérifié le 2026-09-09 : l'écran et les deux crons comptent pareil — 86 / 28 / 31.
  */
-export function ecartEcheance(rail: Rail): number {
+export function ecartEcheance(rail: Pick<Rail, 'jour'>): number {
+  // ⚠️ `Pick` et non `Rail` : les étapes de l'ÉQUIPE (`src/lib/appelsEquipe.ts`) ne sont pas
+  // des rails — elles ne doivent pas entrer dans `RAILS`, qui pilote le choix de l'agent
+  // IA — mais elles se placent sur la MÊME échelle. Une seule fonction sait la convertir.
   return rail.jour - 1;
 }
 

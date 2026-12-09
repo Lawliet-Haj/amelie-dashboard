@@ -21,6 +21,8 @@
 import type { Relance } from '../types';
 import type { Ton } from '../ui/Chip';
 import type { EntreeAppel, HistoriquePatiente, LigneParcours, Traitement } from './controleApi';
+import type { LigneEquipe } from './appelsEquipeApi';
+import { resultatParCode, rubriqueDeSortie, LIBELLE_RUBRIQUE } from './appelsEquipe';
 import { railAtteint, type Rail } from './rails';
 import { aujourdhuiIso, jourLocal, parseUtc, formatDuration } from './format';
 
@@ -102,7 +104,7 @@ export function rechercherPatientes(relances: Relance[], saisie: string, max = 8
 // LA CHRONOLOGIE
 // ─────────────────────────────────────────────────────────────────────────────
 
-export type TypeEvenement = 'entree' | 'appel' | 'appel-rate' | 'sms' | 'mail' | 'alerte' | 'controle' | 'orthop';
+export type TypeEvenement = 'entree' | 'appel' | 'appel-rate' | 'sms' | 'mail' | 'alerte' | 'controle' | 'orthop' | 'equipe' | 'sortie';
 
 export interface EvenementAffiche {
   /** Horodatage tel que reçu (UTC, avec ou sans `Z`). */
@@ -199,7 +201,7 @@ const TROIS_MINUTES = 3 * 60 * 1000;
  * ⚠️ Aucune date n'est recalculée : l'étape d'un événement vient de `railAtteint()` au jour
  * de l'événement, le seul dépositaire des écarts restant `ecartEcheance()`.
  */
-export function chronologie(h: HistoriquePatiente, auj: string = aujourdhuiIso()): RecitDossier[] {
+export function chronologie(h: HistoriquePatiente, auj: string = aujourdhuiIso(), equipe: LigneEquipe[] = []): RecitDossier[] {
   return h.lignes.map(l => {
     const pourRail = l as unknown as Relance;   // `railAtteint` ne lit que `date_echeance`
     const evts: EvenementAffiche[] = [];
@@ -312,6 +314,36 @@ export function chronologie(h: HistoriquePatiente, auj: string = aujourdhuiIso()
           ? 'Vérifiée dans ORTHOP par ' + t.traite_par + ' — ' + (t.verif_orthop === 'recue' ? 'ordonnance reçue' : 'pas encore reçue')
           : 'Traitée par ' + t.traite_par,
         detail: t.commentaire,
+      });
+    }
+
+    // ── Les appels de l'équipe (« Mes appels », depuis le 2026-11-30) ──
+    // Le résultat noté, par qui, avec son commentaire. Un appel lancé sans résultat noté un jour
+    // passé est raconté aussi : il a eu lieu, personne ne l'a conclu.
+    for (const x of equipe.filter(x => x.relance_id === l.id)) {
+      if (x.resultat && x.fait_le) {
+        const res = resultatParCode(x.resultat);
+        const date = x.date_resultat ? ' pour le ' + x.date_resultat.slice(8, 10) + '/' + x.date_resultat.slice(5, 7) : '';
+        ajouter({
+          quand: x.fait_le, type: 'equipe', ton: res?.ton ?? 'neutre', par: x.fait_par ?? undefined,
+          titre: 'Appel de l’équipe (' + (x.fait_par ?? '—') + ') — ' + (res?.libelle ?? x.resultat) + date,
+          detail: x.commentaire,
+        });
+      } else if (x.appele_le && x.jour < auj) {
+        ajouter({
+          quand: x.appele_le, type: 'equipe', ton: 'neutre', par: x.pris_par ?? undefined,
+          titre: 'Appel de l’équipe lancé (' + (x.pris_par ?? '—') + ') — aucun résultat noté',
+        });
+      }
+    }
+
+    // ── La sortie MANUELLE du parcours : Contrôle, liste rouge, « Invalide / bloqué », ORTHOP ──
+    if (l.sorti_le) {
+      const rubrique = rubriqueDeSortie(l);
+      ajouter({
+        quand: l.sorti_le, type: 'sortie', ton: rubrique ? 'echec' : 'neutre', par: l.sorti_par ?? undefined,
+        titre: (rubrique ? 'Sortie du parcours — ' + LIBELLE_RUBRIQUE[rubrique] : 'Sortie du parcours') + (l.sorti_par ? ' (' + l.sorti_par + ')' : ''),
+        detail: l.sorti_motif,
       });
     }
 

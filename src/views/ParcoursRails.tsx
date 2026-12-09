@@ -28,6 +28,7 @@ import {
 } from '../lib/rails';
 import { Chip, CanalPuce, type Ton } from '../ui';
 import { TestRail } from './TestRail';
+import { CalendrierPropose } from './CalendrierPropose';
 
 /** Un rail = un état, donc `Chip` est le bon composant ici (contrairement aux canaux). */
 const TON_ETAT: Record<EtatRail, Ton> = {
@@ -152,6 +153,10 @@ export function ParcoursRails({
           )}
         </div>
       </div>
+
+      {/* ── MAQUETTE (2026-11-26) : le calendrier IA / équipe proposé par Samah et Sophie,
+             en attente de validation. Au-dessus des tuiles, qui restent ce qui tourne. ── */}
+      <CalendrierPropose relances={relances} aujourdhui={aujourdhui} />
 
       {/* ── Les neuf tuiles ─────────────────────────────────────────────────── */}
       <div className="parcours-tuiles" style={{ marginBottom: 'var(--sp-5)' }}>

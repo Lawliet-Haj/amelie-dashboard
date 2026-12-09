@@ -4,6 +4,10 @@ import { ParcoursRails } from './ParcoursRails';
 import { ResultatsRecouvrement } from './ResultatsRecouvrement';
 import { ControleJournee } from './ControleJournee';
 import { aUnTranscript } from '../lib/transcript';
+// ⚠️ MAQUETTE (2026-11-26) : la file d'appels de l'équipe. Rien n'y est enregistré.
+import { AppelsEquipe } from './AppelsEquipe';
+import { avecSorties } from '../lib/appelsEquipeApi';
+import { fileDuJour } from '../lib/appelsEquipe';
 import {
   railParCode, railDeRelance, railAtteint, ecritsDeRelance, lignesDuRail, etapeSuivante,
   ecartEcheance, RAILS_RELANCES, aRattraper, echeancesARattraper, type PorteeRail,
@@ -13,6 +17,7 @@ import {
   jointVoixDansLeRail, jointParEcritDansLeRail,
 } from '../lib/rails';
 import { lireReglages, basculerReglage, type Reglage } from '../lib/reglages';
+import { fetchRelances } from '../lib/relancesApi';
 import type { SondeRail } from './ParcoursRails';
 
 /** Les quatre axes de lecture du module. Voir l'etat `axe` plus bas. */
@@ -21,7 +26,7 @@ import {
   Upload, RefreshCw, Edit2, X, CheckCircle, FileText, AlertCircle,
   Phone, TrendingUp, ClipboardCheck, PhoneCall, CheckSquare, Trash2, Download,
   MessageSquare, History, Play, Pause, ChevronRight,
-  UserCheck, PhoneOff, ChevronLeft, Layers, Voicemail, ArrowRightCircle, CloudDownload, Send,
+  UserCheck, PhoneOff, ChevronLeft, Layers, Voicemail, ArrowRightCircle, CloudDownload, Send, Headset,
 } from 'lucide-react';
 import type { AuthUser, Relance, RelancesStats, BatchGroup } from '../types';
 import { GroupedList, type GroupeEntete, type Ton, Chip, BoutonPause, Portal } from '../ui';
@@ -281,21 +286,8 @@ function defaultBatchLabel(): string {
 }
 
 // ─── API ──────────────────────────────────────────────────────────────────────
-/**
- * ⚠️⚠️ `return await r.json()`, JAMAIS `return r.json()` (corrigé le 2026-11-30). Sans `await`, une
- * erreur pendant la LECTURE du corps échappe au `catch` : `load()` lève, `setLoading(false)` et le
- * message d'erreur ne s'exécutent jamais, et l'écran reste VIDE, sans un mot. C'est arrivé quand la
- * réponse a dépassé 11 Mo (6 484 relances, dont 4,4 Mo de transcripts) : 7 s de téléchargement
- * contre un délai de 10 s qui couvre AUSSI la lecture du corps.
- * Le délai passe à 45 s. Le vrai remède est d'alléger la réponse (transcripts chargés à la demande).
- */
-async function fetchRelances(token: string): Promise<{ relances: Relance[]; stats: RelancesStats; batches: BatchGroup[] } | null> {
-  try {
-    const r = await fetch(`${API_BASE}/webhook/dashboard-relances-data`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(45000) });
-    if (!r.ok) return null;
-    return await r.json();
-  } catch { return null; }
-}
+// `fetchRelances` vit dans `src/lib/relancesApi.ts` depuis le 2026-12-08 : « Activité équipe » la
+// lit aussi (avancée de la file du jour).
 async function importRelances(token: string, rows: object[], batch_id: string, batch_label: string | null): Promise<{ ok: boolean; inserted?: number; batch_id?: string }> {
   try { const r = await fetch(`${API_BASE}/webhook/dashboard-import-relances`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ rows, batch_id, batch_label }), signal: AbortSignal.timeout(20000) }); return r.json(); } catch { return { ok: false }; }
 }
@@ -1420,7 +1412,10 @@ export function RecouvrementView({ user }: { user: AuthUser }) {
    * soit : arriver sur la console de travail obligeait à un clic pour répondre à la
    * question la plus fréquente, et exposait les boutons d'action à qui venait seulement lire.
    */
-  const [activeTab, setActiveTab]           = useState<'relances' | 'controle' | 'resultats' | 'campagnes'>('controle');
+  // ⚠️ MAQUETTE (parcours V2) : l'équipe recouvrement arrive directement sur « Mes appels ».
+  // Les autres rôles gardent le Contrôle par défaut.
+  const [activeTab, setActiveTab]           = useState<'relances' | 'controle' | 'equipe' | 'resultats' | 'campagnes'>(
+    user.role === 'recouvrement' ? 'equipe' : 'controle');
   const [showImport, setShowImport]         = useState(false);
   const [showManual, setShowManual]         = useState(false);
   const [showOrthop, setShowOrthop]         = useState(false);
@@ -1634,6 +1629,14 @@ export function RecouvrementView({ user }: { user: AuthUser }) {
 
   // Le bandeau d'activité porte sur la date choisie (par défaut aujourd'hui).
   const jourCourant = aujourdhuiIso();
+  /**
+   * La pastille de l'onglet « Mes appels » : c'est une file de travail, elle se compte.
+   * ⚠️ Sans les dossiers anciens : ils ont leur onglet à part et noieraient le chiffre (691 un mardi).
+   */
+  const appelsEquipeDuJour = useMemo(
+    () => fileDuJour(relances, jourCourant).taches.filter(t => t.groupe !== 'anciens').length,
+    [relances, jourCourant],
+  );
   const vueMatch = (VUES.find(v => v.id === vue) ?? VUES[0]).match;
 
   /**
@@ -2337,7 +2340,7 @@ export function RecouvrementView({ user }: { user: AuthUser }) {
             travail sur la liste, et ils restent sur « Relances ». Même principe que l'écran
             lui-même — rien d'autre sous la main de quelqu'un venu seulement regarder. */}
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          {activeTab !== 'controle' && (
+          {activeTab !== 'controle' && activeTab !== 'equipe' && (
             <button onClick={exportCSV} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '7px 12px', background: 'white', border: '1px solid var(--border)', borderRadius: 8, fontSize: 12, fontWeight: 600, color: 'var(--text)', cursor: 'pointer' }}>
               <Download size={13} /> Export CSV
             </button>
@@ -2345,7 +2348,7 @@ export function RecouvrementView({ user }: { user: AuthUser }) {
           <button className="btn btn-ghost" onClick={load} disabled={loading} style={{ padding: '7px 12px' }}>
             <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Actualiser
           </button>
-          {activeTab !== 'controle' && <>
+          {activeTab !== 'controle' && activeTab !== 'equipe' && <>
             <button onClick={() => setShowManual(true)} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '7px 14px', background: 'white', border: '1px solid var(--border)', borderRadius: 8, fontSize: 13, fontWeight: 600, color: 'var(--text)', cursor: 'pointer' }}>
               + Ajouter
             </button>
@@ -2374,6 +2377,9 @@ export function RecouvrementView({ user }: { user: AuthUser }) {
       <div style={{ marginBottom: 22 }}>
         <div style={{ display: 'inline-flex', background: '#f1f5f9', borderRadius: 12, padding: 4, gap: 2 }}>
           {([
+            // ⚠️ MAQUETTE (parcours V2). En tête : c'est le travail quotidien de l'équipe, et sa
+            // pastille est chiffrée, contrairement au Contrôle — c'est une FILE DE TRAVAIL.
+            { id: 'equipe' as const, label: 'Mes appels', count: appelsEquipeDuJour, icon: <Headset size={13} /> },
             { id: 'relances' as const, label: 'Relances', count: relances.length },
             // ⚠️ `count: 0` volontairement : un contrôle n'est pas une file de travail.
             // Une pastille chiffrée sur un onglet de LECTURE inviterait à « la vider »,
@@ -2431,6 +2437,8 @@ export function RecouvrementView({ user }: { user: AuthUser }) {
           onRelanceMaj={majDepuisControle}
         />
       )}
+
+      {activeTab === 'equipe' && <AppelsEquipe relances={relances} user={user} onSorties={s => setRelances(prev => avecSorties(prev, s))} />}
 
       {activeTab === 'resultats' && (
         <ResultatsRecouvrement relances={relances} aujourdhui={jourCourant} />
