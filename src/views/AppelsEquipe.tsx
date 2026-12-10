@@ -26,6 +26,8 @@ import {
 import { chronologie, type EvenementAffiche } from '../lib/parcours';
 import { ParcoursPatiente } from './ParcoursPatiente';
 import { ApercuMailEquipe } from './ApercuMailEquipe';
+import { CarteSynchro, LigneSynchro } from './SynchroEquipe';
+import { useSynchroEquipe } from '../lib/useSynchroEquipe';
 
 /**
  * MES APPELS — l'écran de l'équipe recouvrement (parcours V2, 2026-11-30).
@@ -537,7 +539,7 @@ const LIB_ECRIT: Record<string, string> = {
   non_concerne: 'non concerné', ordonnance_recue: 'non envoyé (ordonnance reçue)',
 };
 
-export function AppelsEquipe({ relances, user, onSorties }: {
+export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
   relances: Relance[];
   user: AuthUser;
   /**
@@ -545,6 +547,8 @@ export function AppelsEquipe({ relances, user, onSorties }: {
    * de les y remettre : le parent applique ces sorties à sa liste, sans attendre la relecture.
    */
   onSorties?: (sorties: SortieRelance[]) => void;
+  /** Une synchronisation ORTHOP vient de se terminer : le parent recharge les relances. */
+  onSynchronise?: () => void;
 }) {
   const moiReel = user.nom || user.username;
   /** Les membres joués en démo : soi, et deux collègues fictives. */
@@ -590,6 +594,11 @@ export function AppelsEquipe({ relances, user, onSorties }: {
     const id = window.setInterval(() => { void charger(); }, 20_000);
     return () => { window.clearTimeout(premier); window.clearInterval(id); };
   }, [reel, charger]);
+  /**
+   * LA SYNCHRONISATION ORTHOP (2026-12-09) : en réel, la file reste fermée tant que personne de
+   * l'équipe ne l'a synchronisée (ou jusqu'à 11h30). En démo, rien n'est fermé.
+   */
+  const sy = useSynchroEquipe(user.token, reel, onSynchronise);
   const changerMode = (m: 'reel' | 'demo') => {
     ecrireModeEquipe(m);
     setMode(m); setCourantCle(null); setDernier(null); setInfo(''); setErreurCarte(''); setOnglet(null);
@@ -1168,7 +1177,7 @@ export function AppelsEquipe({ relances, user, onSorties }: {
       <CheckCircle2 size={14} style={{ color: 'var(--st-ok-fg)' }} />
       <span><strong style={{ color: 'var(--text)' }}>Enregistré</strong> — vous êtes <strong style={{ color: 'var(--text)' }}>{identite}</strong>. Réservations, appels et résultats sont partagés avec l’équipe.</span>
       <span style={{ flexBasis: '100%', color: 'var(--muted)' }}>
-        Pas encore actif : l’IA de 12h30 (J+7, J+14) ne tient pas encore compte de vos résultats. Bascule J+30 et règle de liste rouge restent des maquettes ; l’envoi des mails attend la validation des textes.
+        L’IA du J+7 et du J+14 ne passe plus qu’en relais de vos appels : elle rappelle le jour même une patiente notée « Messagerie » ou « Pas de réponse ». Bascule J+30 et règle de liste rouge restent des maquettes ; l’envoi des mails attend la validation des textes.
       </span>
       {erreurLecture && serveur && (
         <span role="alert" style={{ flexBasis: '100%', color: 'var(--st-echec-fg)' }}>
@@ -1208,12 +1217,14 @@ export function AppelsEquipe({ relances, user, onSorties }: {
 
   // Réel, première lecture pas encore arrivée (ou en échec) : rien d'autre à montrer. Afficher la
   // file sans l'état du serveur laisserait croire que personne n'a rien fait aujourd'hui.
-  if (reel && !serveur) {
+  // (De même tant que l'état de la synchronisation n'est pas arrivé : sinon la file s'affiche une
+  // seconde, puis se ferme.)
+  if (reel && (!serveur || !sy.pret)) {
     return (
       <div className="ae-vue">
         {banniere}
         <section style={{ background: 'white', border: '1px solid var(--border)', borderRadius: 'var(--r-xl)', padding: '26px 22px', textAlign: 'center' }}>
-          {erreurLecture ? (
+          {erreurLecture && !serveur ? (
             <>
               <p role="alert" style={{ margin: '0 0 12px', fontSize: 14, color: 'var(--st-echec-fg)' }}>Impossible de lire les appels de l’équipe : {erreurLecture}.</p>
               <button onClick={() => { void charger(); }} style={boutonPrincipal}>Réessayer</button>
@@ -1222,6 +1233,20 @@ export function AppelsEquipe({ relances, user, onSorties }: {
             <p style={{ margin: 0, fontSize: 14, color: 'var(--muted)' }}>Chargement des appels de l’équipe…</p>
           )}
         </section>
+      </div>
+    );
+  }
+
+  // Personne n'a encore synchronisé avec ORTHOP : la file reste fermée, la fenêtre de synchronisation
+  // la remplace. Les autres onglets du Recouvrement (Relances, Contrôle…) restent ouverts.
+  if (reel && sy.fermee) {
+    return (
+      <div className="ae-vue">
+        {banniere}
+        <h2 style={{ fontFamily: 'Lexend,sans-serif', fontSize: 20, fontWeight: 800, margin: 0 }}>
+          Mes appels <span style={{ fontWeight: 500, color: 'var(--muted)', fontSize: 15 }}>· {formatDateLongue(auj)}</span>
+        </h2>
+        <CarteSynchro sy={sy} jour={auj} />
       </div>
     );
   }
@@ -1258,6 +1283,9 @@ export function AppelsEquipe({ relances, user, onSorties }: {
           <span><strong style={{ color: 'var(--text)' }}>à prendre</strong> {aPrendreJour}</span>
         </p>
       )}
+
+      {/* Qui a synchronisé avec ORTHOP, à quelle heure — et la synchronisation « une fois de plus » */}
+      {reel && <LigneSynchro sy={sy} />}
 
       {/* Les vues de l'équipe : les appels d'abord, le reste à côté */}
       <div style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 2, background: '#f1f5f9', borderRadius: 10, padding: 3, marginBottom: 14 }}>

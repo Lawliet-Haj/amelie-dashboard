@@ -2438,7 +2438,7 @@ export function RecouvrementView({ user }: { user: AuthUser }) {
         />
       )}
 
-      {activeTab === 'equipe' && <AppelsEquipe relances={relances} user={user} onSorties={s => setRelances(prev => avecSorties(prev, s))} />}
+      {activeTab === 'equipe' && <AppelsEquipe relances={relances} user={user} onSorties={s => setRelances(prev => avecSorties(prev, s))} onSynchronise={load} />}
 
       {activeTab === 'resultats' && (
         <ResultatsRecouvrement relances={relances} aujourdhui={jourCourant} />
