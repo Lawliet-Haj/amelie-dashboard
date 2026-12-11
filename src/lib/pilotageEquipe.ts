@@ -12,7 +12,7 @@
  */
 import type { Relance } from '../types';
 import {
-  resultatParCode, RESULTATS, fileDuJour, reservationActive, attitreeDe, type CodeResultat, type Demo, type EtatTache,
+  resultatParCode, RESULTATS, fileDuJour, reservationActive, attitreeDe, repartitionReservations, type CodeResultat, type Demo, type EtatTache,
 } from './appelsEquipe';
 import type { LigneStat, LigneStatEtape, LigneStatHeure, RecueStat, StatsEquipe } from './appelsEquipeApi';
 import { decalerJours, jourLocal, parseUtc } from './format';
@@ -70,10 +70,16 @@ export interface Totaux {
   sorties: number;
   /** Ordonnances reçues après un appel. */
   recues: number;
+  /**
+   * Résultats notés SANS APPEL (« Mettre à jour sans appeler », 2026-12-10) : comptés à part, jamais
+   * dans les appels, les jointes ni les taux.
+   */
+  sansAppel: number;
 }
-const vide = (): Totaux => ({ notes: 0, lances: 0, jointes: 0, vaEnvoyer: 0, engagements: 0, rdv: 0, promesses: 0, declarees: 0, sansReponse: 0, sorties: 0, recues: 0 });
+const vide = (): Totaux => ({ notes: 0, lances: 0, jointes: 0, vaEnvoyer: 0, engagements: 0, rdv: 0, promesses: 0, declarees: 0, sansReponse: 0, sorties: 0, recues: 0, sansAppel: 0 });
 
-function compter(t: Totaux, resultat: CodeResultat | null, n: number) {
+function compter(t: Totaux, resultat: CodeResultat | null, n: number, sansAppel?: boolean) {
+  if (sansAppel) { t.sansAppel += n; return; }
   if (!resultat) { t.lances += n; return; }
   t.notes += n;
   if (resultatParCode(resultat)?.jointe) t.jointes += n;
@@ -87,9 +93,9 @@ function compter(t: Totaux, resultat: CodeResultat | null, n: number) {
 }
 
 /** Les totaux d'un ensemble de lignes (toute l'équipe, ou les miennes ; par jour, étape ou heure). */
-export function totaux(appels: Pick<LigneStat, 'resultat' | 'n'>[], recues: RecueStat[]): Totaux {
+export function totaux(appels: Pick<LigneStat, 'resultat' | 'n' | 'sans_appel'>[], recues: RecueStat[]): Totaux {
   const t = vide();
-  for (const l of appels) compter(t, l.resultat, l.n);
+  for (const l of appels) compter(t, l.resultat, l.n, l.sans_appel);
   t.recues = recues.length;
   return t;
 }
@@ -106,7 +112,7 @@ export function parPersonne(s: StatsEquipe): [string, Totaux][] {
   for (const l of s.appels) {
     const k = de(l.par);
     const t = m.get(k) ?? vide();
-    compter(t, l.resultat, l.n);
+    compter(t, l.resultat, l.n, l.sans_appel);
     m.set(k, t);
   }
   for (const r of s.recues) {
@@ -125,7 +131,7 @@ export function parJour(appels: LigneStat[], du: string, au: string): { jour: st
   const parJ = new Map(out.map(x => [x.jour, x]));
   for (const l of appels) {
     const x = parJ.get(l.jour);
-    if (!x) continue;
+    if (!x || l.sans_appel) continue;   // une mise à jour sans appel n'est pas un appel
     if (!l.resultat) x.lances += l.n;
     else if (resultatParCode(l.resultat)?.jointe) x.jointes += l.n;
     else x.autres += l.n;
@@ -152,7 +158,7 @@ export function statsDemo(taches: Record<string, EtatTache>, relances: Relance[]
   const notesParDossier = new Map<string, { le: string; jour: string; resultat: CodeResultat; par: string; etape: number | null }[]>();
   for (const [cle, e] of Object.entries(taches)) {
     const [id, jour] = cle.split('|');
-    if (e.resultat && e.faitLe) {
+    if (e.resultat && e.faitLe && !e.sansAppel) {   // comme le serveur : l'ordonnance va au dernier VRAI appel
       const l = notesParDossier.get(id) ?? [];
       l.push({ le: e.faitLe, jour, resultat: e.resultat, par: e.faitPar ?? '—', etape: etapeDe(id, jour, e) });
       notesParDossier.set(id, l);
@@ -160,18 +166,19 @@ export function statsDemo(taches: Record<string, EtatTache>, relances: Relance[]
     if (!jour || jour < du || jour > au || (!e.resultat && !e.appeleLe)) continue;
     const par = (e.resultat ? e.faitPar : e.prisPar) ?? '—';
     const resultat = e.resultat ?? null;
-    const k = [jour, par, resultat ?? ''].join('|');
-    const x = cles.get(k) ?? { jour, par, moi: par === moi, resultat, n: 0 };
+    const sa = e.resultat && e.sansAppel ? { sans_appel: true } : {};
+    const k = [jour, par, resultat ?? '', sa.sans_appel ? 's' : ''].join('|');
+    const x = cles.get(k) ?? { jour, par, moi: par === moi, resultat, ...sa, n: 0 };
     x.n++;
     cles.set(k, x);
     const etape = etapeDe(id, jour, e);
-    const ke = [etape, par, resultat ?? ''].join('|');
-    const xe = parEtapeM.get(ke) ?? { etape, par, moi: par === moi, resultat, n: 0 };
+    const ke = [etape, par, resultat ?? '', sa.sans_appel ? 's' : ''].join('|');
+    const xe = parEtapeM.get(ke) ?? { etape, par, moi: par === moi, resultat, ...sa, n: 0 };
     xe.n++;
     parEtapeM.set(ke, xe);
     const heure = heureParis(e.appeleLe ?? e.faitLe);
-    const kh = [heure, par, resultat ?? ''].join('|');
-    const xh = parHeureM.get(kh) ?? { heure, par, moi: par === moi, resultat, n: 0 };
+    const kh = [heure, par, resultat ?? '', sa.sans_appel ? 's' : ''].join('|');
+    const xh = parHeureM.get(kh) ?? { heure, par, moi: par === moi, resultat, ...sa, n: 0 };
     xh.n++;
     parHeureM.set(kh, xh);
   }
@@ -306,7 +313,7 @@ export function parEtape(s: StatsEquipe): LigneEtape[] {
     m.set(cle, x);
     return x;
   };
-  for (const l of s.etapes ?? []) compter(ligne(l.etape).t, l.resultat, l.n);
+  for (const l of s.etapes ?? []) compter(ligne(l.etape).t, l.resultat, l.n, l.sans_appel);
   for (const r of s.recues) ligne(r.etape).t.recues++;
   return [...m.entries()].sort((a, b) => a[1].ordre - b[1].ordre).map(([cle, x]) => ({ cle, libelle: x.libelle, t: x.t }));
 }
@@ -317,7 +324,7 @@ export function parHeure(s: StatsEquipe): LigneHeure[] {
   const m = new Map<number | null, Totaux>();
   for (const l of s.heures ?? []) {
     const t = m.get(l.heure) ?? vide();
-    compter(t, l.resultat, l.n);
+    compter(t, l.resultat, l.n, l.sans_appel);
     m.set(l.heure, t);
   }
   const heures = [...m.keys()].filter((h): h is number => h !== null);
@@ -340,12 +347,12 @@ export interface PartResultat { code: CodeResultat; libelle: string; n: number; 
  * (un résultat à zéro se lit aussi). Les appels lancés sans résultat n'y sont pas : ils ne sont pas
  * notés, l'écran les donne à côté.
  */
-export function repartition(appels: Pick<LigneStat, 'resultat' | 'n'>[]): PartResultat[] {
+export function repartition(appels: Pick<LigneStat, 'resultat' | 'n' | 'sans_appel'>[]): PartResultat[] {
   const n = new Map<CodeResultat, number>();
-  for (const l of appels) if (l.resultat) n.set(l.resultat, (n.get(l.resultat) ?? 0) + l.n);
+  for (const l of appels) if (l.resultat && !l.sans_appel) n.set(l.resultat, (n.get(l.resultat) ?? 0) + l.n);
   // Ordre stable : à égalité, l'ordre des boutons de « Mes appels » (RESULTATS).
   const rang = (c: CodeResultat) => RESULTATS.findIndex(r => r.code === c);
-  return RESULTATS
+  return RESULTATS.filter(r => !r.sansAppelSeul)   // jamais un résultat d'appel
     .map(r => ({ code: r.code, libelle: r.libelle, n: n.get(r.code) ?? 0, jointe: r.jointe }))
     .sort((a, b) => b.n - a.n || rang(a.code) - rang(b.code));
 }
@@ -380,6 +387,8 @@ export interface AvanceeFile {
   parAgent?: { nom: string; total: number; faites: number }[];
   /** Pas encore appelées par l'équipe : elles iront à la première qui note un appel (2026-12-08). */
   aPrendre?: number;
+  /** (2026-12-10) `parAgent` / `aPrendre` viennent des RÉSERVATIONS (et non de l'attitrée). */
+  parReservation?: boolean;
   /** Appels du jour notés mais pas encore reportés dans ORTHOP — un par patiente (2026-12-08). */
   aReporterOrthop?: number;
   /** DÉMO : mails partis aujourd'hui (simulés). Absent en réel : l'envoi n'est pas activé. */
@@ -399,9 +408,19 @@ export function avanceeFile(relances: Relance[], auj: string, demo: Demo, equipe
     total: file.length, faites, restantes: file.length - faites,
     enAppel: file.filter(t => reservationActive(demo.taches[t.cle])).length,
   };
-  // La file par conseillère attitrée : la première de l'équipe qui a noté un appel avec la patiente
-  // (2026-12-08). Sans `premiers` (serveur d'avant), pas de répartition plutôt qu'une fausse.
-  if (equipe && equipe.length && demo.premiers) {
+  // RÉSERVER SES MAMANS (2026-12-10) : la file par agente qui a RÉSERVÉ la maman (le nom qu'elle
+  // porte, `par`), et les non réservées. Toute l'équipe est listée, même sans maman.
+  if (demo.reservations) {
+    const rp = repartitionReservations(file, demo.reservations, demo.taches);
+    const noms = [...(equipe ?? []), ...rp.parLogin.map(x => x.par).filter(n => !(equipe ?? []).includes(n))];
+    out.parAgent = noms.map(nom => {
+      const x = rp.parLogin.filter(p => p.par === nom);
+      return { nom, total: x.reduce((s, p) => s + p.total, 0), faites: x.reduce((s, p) => s + p.faites, 0) };
+    });
+    out.aPrendre = rp.libres;
+    out.parReservation = true;
+  } else if (equipe && equipe.length && demo.premiers) {
+    // Serveur d'avant : la conseillère attitrée (la première de l'équipe qui a noté un appel).
     const premiers = demo.premiers;
     out.parAgent = equipe.map(nom => {
       const siennes = file.filter(t => attitreeDe(t.ids, premiers) === nom);

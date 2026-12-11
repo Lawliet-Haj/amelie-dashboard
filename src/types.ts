@@ -157,6 +157,9 @@ export interface Relance {
   // jointes par écrit : ce ne sont pas des dossiers en retard, ce sont des dossiers sans
   // suivi ORTHOP. Elles sortent par le plafond de 5 tentatives, pas par le signal.
   orthop_prescription?: string | null;
+  // La fiche ORTHOP de la maman (2026-12-10) : c'est à elle que se rattache une réservation de
+  // l'équipe (« Réserver ses mamans »). Absente d'un serveur d'avant : tout paraît alors libre.
+  orthop_benef?: string | null;
 }
 
 export interface BatchGroup {

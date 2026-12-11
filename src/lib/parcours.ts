@@ -326,7 +326,7 @@ export function chronologie(h: HistoriquePatiente, auj: string = aujourdhuiIso()
         const date = x.date_resultat ? ' pour le ' + x.date_resultat.slice(8, 10) + '/' + x.date_resultat.slice(5, 7) : '';
         ajouter({
           quand: x.fait_le, type: 'equipe', ton: res?.ton ?? 'neutre', par: x.fait_par ?? undefined,
-          titre: 'Appel de l’équipe (' + (x.fait_par ?? '—') + ') — ' + (res?.libelle ?? x.resultat) + date,
+          titre: (x.sans_appel ? 'Mise à jour sans appel (' : 'Appel de l’équipe (') + (x.fait_par ?? '—') + ') — ' + (res?.libelle ?? x.resultat) + date,
           detail: x.commentaire,
         });
       } else if (x.appele_le && x.jour < auj) {

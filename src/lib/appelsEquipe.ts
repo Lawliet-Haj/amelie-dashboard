@@ -154,7 +154,8 @@ export function aContacterDansLeSegment(relances: Relance[], s: SegmentCalendrie
 // ── Ce que l'équipe note après un appel (page 5 du document V2) ────────────────
 
 export type CodeResultat =
-  | 'jointe_envoie' | 'jointe_deja' | 'rdv' | 'promesse' | 'messagerie' | 'pas_de_reponse' | 'refus' | 'numero_invalide';
+  | 'jointe_envoie' | 'jointe_deja' | 'rdv' | 'promesse' | 'messagerie' | 'pas_de_reponse' | 'refus' | 'numero_invalide'
+  | 'ordonnance_recue';
 
 export interface Resultat {
   code: CodeResultat;
@@ -166,6 +167,8 @@ export interface Resultat {
   jointe: boolean;
   /** Ce que ce résultat déclenche — affiché au survol. */
   effet: string;
+  /** Proposé seulement avec « Mettre à jour sans appeler » (2026-12-10) : jamais un résultat d'appel. */
+  sansAppelSeul?: boolean;
 }
 
 export const RESULTATS: Resultat[] = [
@@ -187,7 +190,16 @@ export const RESULTATS: Resultat[] = [
   // bloque nos appels. Le CODE reste `numero_invalide` : c'est celui de la base et des crons.
   { code: 'numero_invalide', libelle: 'Invalide / bloqué', ton: 'echec', avecDate: false, jointe: false,
     effet: 'Numéro invalide, coupé ou qui bloque nos appels : elle sort du parcours et part dans « Invalide / bloqué », à corriger dans ORTHOP.' },
+  // « Ordonnance reçue » (2026-12-10, demande de l'équipe) : l'ordonnance est arrivée par un autre
+  // moyen. Seulement sans appel ; le serveur refuse ce code après un appel.
+  { code: 'ordonnance_recue', libelle: 'Ordonnance reçue', ton: 'ok', avecDate: false, jointe: false, sansAppelSeul: true,
+    effet: 'L’ordonnance est arrivée (mail, chatbot, courrier…) : elle sort du parcours, plus aucun appel, SMS ni mail sur cette période. Pensez à l’enregistrer dans ORTHOP. Un autre résultat noté aujourd’hui l’y remet.' },
 ];
+
+/** Les résultats proposés sur la fiche : « Ordonnance reçue » seulement en « Mettre à jour sans appeler ». */
+export function resultatsProposes(sansAppel: boolean): Resultat[] {
+  return RESULTATS.filter(r => sansAppel || !r.sansAppelSeul);
+}
 
 /**
  * Les résultats ne se notent que 15 secondes après le clic sur « Appeler » (réunion du
@@ -195,6 +207,14 @@ export const RESULTATS: Resultat[] = [
  * ⚠️ Écran seulement : le serveur n'en sait rien, et corriger un résultat déjà noté n'attend pas.
  */
 export const VERROU_RESULTAT_SECONDES = 15;
+/**
+ * Les résultats sont-ils encore grisés ? Oui tant que « Appeler » n'a pas été cliqué (et 15 s après),
+ * sauf pour une CORRECTION d'un résultat déjà noté, et sauf « Mettre à jour sans appeler »
+ * (2026-12-10, demande de l'équipe) : tous les résultats tout de suite, notés « sans appel ».
+ */
+export function resultatsVerrouilles({ dejaFait, sansAppel, resteSecondes }: { dejaFait: boolean; sansAppel: boolean; resteSecondes: number | null }): boolean {
+  return !dejaFait && !sansAppel && (resteSecondes === null || resteSecondes > 0);
+}
 
 export function resultatParCode(code: string | undefined): Resultat | undefined {
   return RESULTATS.find(r => r.code === code);
@@ -215,6 +235,8 @@ export interface EtatTache {
   jourParcours?: number;
   /** MAQUETTE (2026-12-08) : l'appel a aussi été reporté dans ORTHOP (démo seulement). */
   orthop?: boolean;
+  /** Le résultat a été noté SANS APPEL (« Mettre à jour sans appeler », 2026-12-10). */
+  sansAppel?: boolean;
   /**
    * MAQUETTE (2026-12-08) : le mail parti avec la note (`auto`) ou depuis le bouton « Mail ».
    * ⚠️ Démo : RIEN ne part, l'envoi est simulé. Un seul mail par patiente et par jour.
@@ -299,6 +321,8 @@ export interface DernierAppel {
   resultat: CodeResultat;
   date_resultat?: string | null;
   commentaire?: string | null;
+  /** Noté sans appel (2026-12-10). Absent d'un serveur d'avant : un appel. */
+  sans_appel?: boolean;
 }
 
 /** Le plus récent des derniers appels de ses dossiers : une patiente est appelée une fois pour tous. */
@@ -331,6 +355,23 @@ export interface Demo {
    * (`attitreeDe`). Absent d'un serveur d'avant : pas d'attitrée du tout, plutôt qu'une fausse.
    */
   premiers?: Record<string, PremierAppel>;
+  /**
+   * RÉSERVER SES MAMANS (2026-12-10) : les réservations ACTIVES, par fiche ORTHOP (`orthop_benef`).
+   * Absent d'un serveur d'avant : l'écran garde alors l'ancienne ligne « attitrées ».
+   */
+  reservations?: Record<string, Reservation>;
+}
+/**
+ * Une maman réservée par une agente de l'équipe, pour son parcours en cours (J+4 → J+29). C'est
+ * une INFORMATION, pas un verrou : une collègue absente peut être relayée par plusieurs agentes.
+ */
+export interface Reservation {
+  par: string;
+  login: string;
+  le: string;
+  origine: 'choix' | 'appel' | 'reprise' | 'admin';
+  /** L'échéance du parcours réservé (`date_echeance` la plus récente de la fiche). */
+  echeance_ref: string;
 }
 /** Le premier appel noté sur un dossier par une conseillère de l'équipe (`etat.premiers`). */
 export interface PremierAppel {
@@ -370,7 +411,8 @@ export function derniersDesTaches(taches: Record<string, EtatTache>): Record<str
     if (!e.resultat || !e.faitLe) continue;
     const [id, jour] = cle.split('|');
     if (!out[id] || e.faitLe > out[id].le) {
-      out[id] = { par: e.faitPar ?? '—', le: e.faitLe, jour, resultat: e.resultat, date_resultat: e.dateResultat ?? null, commentaire: e.commentaire ?? null };
+      out[id] = { par: e.faitPar ?? '—', le: e.faitLe, jour, resultat: e.resultat, date_resultat: e.dateResultat ?? null, commentaire: e.commentaire ?? null,
+                  ...(e.sansAppel ? { sans_appel: true } : {}) };
     }
   }
   return out;
@@ -425,6 +467,113 @@ export function attitreeDe(ids: number[], premiers: Record<string, PremierAppel>
   }
   return p?.par ?? '';
 }
+
+// ── Réserver ses mamans (2026-12-10) ─────────────────────────────────────────────
+
+/** La fiche ORTHOP d'un dossier, seulement si elle n'est faite que de chiffres (comme le serveur). */
+export const cleFiche = (r: Relance): string | null => {
+  const b = String(r.orthop_benef ?? '').trim();
+  return /^[0-9]{1,12}$/.test(b) ? b : null;
+};
+
+/** La réservation de la maman d'une ligne (sa fiche ORTHOP), ou null si elle est libre. */
+export function reservationDe(t: { r: Relance }, reservations: Record<string, Reservation> | undefined): Reservation | null {
+  const b = cleFiche(t.r);
+  return (b && reservations?.[b]) || null;
+}
+
+/**
+ * La RESPONSABLE (2026-12-10) : un admin, ou le rôle « facturation » — la responsable facturation et
+ * recouvrement (Samah). Elle attribue et réattribue les mamans, n'en réserve pas pour elle, et voit
+ * l'équipe par nom dans « Activité équipe ». Même règle côté serveur (auth-action.js).
+ */
+export function estResponsable(role: string | null | undefined): boolean {
+  return role === 'admin' || role === 'facturation';
+}
+
+/** Ce que montre la file : mes mamans et les libres (par défaut), les miennes, les libres, tout, ou une collègue (login). */
+export type FiltreResa = 'miennes_et_libres' | 'miennes' | 'libres' | 'toutes' | { collegue: string };
+
+/**
+ * Ce filtre décide aussi de ce que sert « Patiente suivante » (2026-12-10, sans relais) : par défaut,
+ * mes mamans et les libres ; sous « Mamans de … » ou « Toutes », aussi celles des collègues — et
+ * « Appeler » demande alors confirmation (`confirmationAppel`).
+ */
+export function dansLeFiltre(t: TacheEquipe, f: FiltreResa, moi: string,
+                             reservations: Record<string, Reservation> | undefined): boolean {
+  const res = reservationDe(t, reservations);
+  const aMoi = res?.login === moi;
+  if (f === 'toutes') return true;
+  if (f === 'libres') return !res;
+  if (f === 'miennes') return aMoi;
+  if (f === 'miennes_et_libres') return !res || aMoi;
+  return res?.login === f.collegue;
+}
+
+/**
+ * L'écran peut-il s'appuyer sur les réservations ? Il faut que le serveur les donne ET que la liste
+ * des relances porte la fiche ORTHOP (`orthop_benef`) : sans elle, tout paraîtrait libre et
+ * « Patiente suivante » servirait les mamans des collègues. L'écran garde alors l'ancien comportement.
+ */
+export function reservationsUtilisables(relances: Relance[], reservations: Record<string, Reservation> | undefined): boolean {
+  return reservations !== undefined && (relances.length === 0 || relances.some(r => cleFiche(r) !== null));
+}
+
+/**
+ * Appeler la maman d'une collègue : permis, mais confirmé (demande du 2026-12-10, à la place du
+ * « relais »). Le texte de la confirmation, ou `null` si la maman est à moi ou non réservée.
+ */
+export function confirmationAppel(nom: string, resa: { par: string; aMoi: boolean } | null | undefined): string | null {
+  return resa && !resa.aMoi ? `${nom} est réservée par ${resa.par}. L’appeler quand même ?` : null;
+}
+
+/** Une maman qu'on peut réserver : sa fiche, son dossier le plus récent, tous ses dossiers de la fenêtre. */
+export interface FicheReservable { benef: string; r: Relance; ids: number[]; jourParcours: number; reservation: Reservation | null }
+
+/**
+ * Les mamans de la fenêtre de l'équipe (J+4 → J+29, écart 3 à 28), encore dans le parcours — le
+ * même prédicat que le serveur (`FENETRE_EQUIPE`). Une entrée par fiche ORTHOP ; triées de J+29 à J+4.
+ */
+export function fichesReservables(relances: Relance[], auj: string, demo: Demo): FicheReservable[] {
+  const parFiche = new Map<string, FicheReservable>();
+  for (const r of relances) {
+    const b = cleFiche(r);
+    if (!b || !r.date_echeance) continue;
+    const e = ecartJours(r.date_echeance, auj);
+    if (e < 3 || e > 28 || !contactable(r, auj) || demo.listeRouge[clePatiente(r)]) continue;
+    const f = parFiche.get(b);
+    if (!f) {
+      parFiche.set(b, { benef: b, r, ids: [r.id], jourParcours: e + 1, reservation: demo.reservations?.[b] ?? null });
+      continue;
+    }
+    f.ids.push(r.id);
+    // Le parcours de la fiche est celui de son échéance la plus récente (`echeance_ref` côté serveur).
+    if (r.date_echeance > (f.r.date_echeance ?? '')) { f.r = r; f.jourParcours = e + 1; }
+  }
+  const nom = (r: Relance) => [r.nom, r.prenom].filter(Boolean).join(' ');
+  return [...parFiche.values()].sort((a, b) => b.jourParcours - a.jourParcours || nom(a.r).localeCompare(nom(b.r), 'fr'));
+}
+
+/**
+ * Qui a réservé combien de mamans de la file, et combien restent libres. `etats` (les tâches du
+ * jour) donne « faites » : les mamans déjà notées aujourd'hui.
+ */
+export function repartitionReservations(taches: TacheEquipe[], reservations: Record<string, Reservation> | undefined,
+                                        etats: Record<string, EtatTache> = {}): {
+  parLogin: { login: string; par: string; total: number; faites: number }[]; libres: number } {
+  const m = new Map<string, { login: string; par: string; total: number; faites: number }>();
+  let libres = 0;
+  for (const t of taches) {
+    const res = reservationDe(t, reservations);
+    if (!res) { libres++; continue; }
+    const x = m.get(res.login) ?? { login: res.login, par: res.par, total: 0, faites: 0 };
+    x.total++;
+    if (etats[t.cle]?.resultat) x.faites++;
+    m.set(res.login, x);
+  }
+  return { parLogin: [...m.values()].sort((a, b) => a.par.localeCompare(b.par, 'fr')), libres };
+}
+
 
 // ── Le compteur de relances ─────────────────────────────────────────────────────
 

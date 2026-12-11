@@ -16,6 +16,7 @@ import type { Relance } from '../types';
 import {
   clePatiente, rubriqueDeSortie, motifDeSortie,
   type CodeResultat, type Demo, type EtatTache, type Suspension, type EntreeRouge, type Bascule, type DernierAppel, type PremierAppel, type Rubrique,
+  type Reservation,
 } from './appelsEquipe';
 import { historiquePatiente, type HistoriquePatiente } from './controleApi';
 import { jourLocal } from './format';
@@ -44,6 +45,8 @@ export interface LigneEquipe {
   /** « Noté aussi dans ORTHOP » (2026-12-08). Absent d'un serveur d'avant : rien de coché. */
   orthop_le?: string | null;
   orthop_par?: string | null;
+  /** Noté sans appel (« Mettre à jour sans appeler », 2026-12-10). Absent d'un serveur d'avant. */
+  sans_appel?: boolean;
 }
 
 export interface EtatServeur {
@@ -67,6 +70,12 @@ export interface EtatServeur {
    * conseillère attitrée. Absent d'un serveur d'avant : pas d'attitrée.
    */
   premiers?: Record<string, PremierAppel>;
+  /**
+   * RÉSERVER SES MAMANS (2026-12-10) : les réservations actives, par fiche ORTHOP, et les comptes
+   * de l'équipe (login + nom) pour le filtre « une collègue » et le relais. Absents d'un serveur d'avant.
+   */
+  reservations?: Record<string, Reservation>;
+  equipe_comptes?: { login: string; par: string }[];
 }
 
 /**
@@ -103,6 +112,35 @@ async function poster<T>(token: string, corps: object, delai = 15000): Promise<R
   }
 }
 
+// ── Réserver ses mamans (2026-12-10) ─────────────────────────────────────────────
+// Le serveur accepte 200 fiches par appel : on découpe, on enchaîne (jamais en parallèle), on
+// agrège. Un lot refusé arrête la suite et le dit, avec ce qui est déjà passé.
+const LOT_FICHES = 200;
+async function parLots<T>(token: string, benefs: string[], corps: (lot: string[]) => object, vide: T,
+                          ajouter: (acc: T, d: T) => T): Promise<ReponseEquipe<T>> {
+  let acc = vide, faites = 0;
+  for (let i = 0; i < benefs.length; i += LOT_FICHES) {
+    const lot = benefs.slice(i, i + LOT_FICHES);
+    const r = await poster<T>(token, corps(lot), 30000);
+    if (!r.ok) return { ...r, erreur: faites ? `${r.erreur} (après ${faites} fiches déjà traitées)` : r.erreur };
+    acc = ajouter(acc, r.data);
+    faites += lot.length;
+  }
+  return { ok: true, data: acc };
+}
+export interface ResultatReservation { reservees: string[]; deja: { benef: string; par: string }[]; hors_file: string[] }
+export function reserverFiches(token: string, benefs: string[]) {
+  return parLots<ResultatReservation>(token, benefs, lot => ({ action: 'reserver', benefs: lot }),
+    { reservees: [], deja: [], hors_file: [] },
+    (a, d) => ({ reservees: [...a.reservees, ...(d.reservees ?? [])], deja: [...a.deja, ...(d.deja ?? [])], hors_file: [...a.hors_file, ...(d.hors_file ?? [])] }));
+}
+/** Admin seulement : des fiches précises, ou toutes celles d'une agente (`de`), vers une agente (`a`) ou personne (null). */
+export function reattribuerFiches(token: string, d: { benefs?: string[]; de?: string; a: string | null }) {
+  if (!d.benefs?.length) return poster<{ modifiees: number }>(token, { action: 'reattribuer', de: d.de, a: d.a }, 30000);
+  return parLots<{ modifiees: number }>(token, d.benefs, lot => ({ action: 'reattribuer', benefs: lot, a: d.a }),
+    { modifiees: 0 }, (x, y) => ({ modifiees: x.modifiees + Number(y.modifiees || 0) }));
+}
+
 export function lireEtatEquipe(token: string) {
   return poster<EtatServeur>(token, { action: 'etat' });
 }
@@ -126,6 +164,8 @@ export interface DemandeResultat {
   commentaire: string;
   /** « Noté aussi dans ORTHOP » coché avec la note. */
   orthop?: boolean;
+  /** « Mettre à jour sans appeler » (2026-12-10) : envoyé seulement s'il est vrai. */
+  sans_appel?: boolean;
 }
 export function noterResultat(token: string, d: DemandeResultat) {
   return poster<{ ligne: LigneEquipe; dossiers: number; rappels_clos: number; declaration_posee: boolean; sorties: SortieRelance[] }>(token, { action: 'noter', ...d });
@@ -189,14 +229,16 @@ export interface LigneStat {
   /** `null` : appel lancé (clic sur « Appeler ») sans résultat noté. */
   resultat: CodeResultat | null;
   n: number;
+  /** Résultat noté SANS APPEL (2026-12-10) : pas compté comme un appel. Absent d'un serveur d'avant. */
+  sans_appel?: boolean;
 }
 /** Une ordonnance reçue dans les 30 jours après un appel noté, attribuée au dernier appel. */
 /**
  * Les mêmes appels, par ÉTAPE du parcours (J+N le jour de l'appel) ou par HEURE de Paris (celle du
  * clic sur « Appeler », sinon de la note) — points 5 et 6, serveur du 2026-12-04.
  */
-export interface LigneStatEtape { etape: number | null; par: string | null; moi: boolean; resultat: CodeResultat | null; n: number }
-export interface LigneStatHeure { heure: number | null; par: string | null; moi: boolean; resultat: CodeResultat | null; n: number }
+export interface LigneStatEtape { etape: number | null; par: string | null; moi: boolean; resultat: CodeResultat | null; sans_appel?: boolean; n: number }
+export interface LigneStatHeure { heure: number | null; par: string | null; moi: boolean; resultat: CodeResultat | null; sans_appel?: boolean; n: number }
 export interface RecueStat {
   relance_id: number | null;
   nom: string | null;
@@ -253,6 +295,7 @@ export function ligneVersTache(l: LigneEquipe): EtatTache {
     faitPar: l.fait_par ?? undefined,
     faitLe: l.fait_le ?? undefined,
     orthop: l.orthop_le ? true : undefined,
+    sansAppel: l.sans_appel ? true : undefined,
   };
 }
 
@@ -323,7 +366,7 @@ export function etatVersDemo(e: EtatServeur, relances: Relance[], basculees: Rec
     const motif = texte.startsWith('refus à l’appel') ? 'refus' : texte.startsWith('numéro invalide ou bloqué, noté') ? 'numero_invalide' : 'manuel';
     listeRouge[cleP] = { rubrique, motif, par: r.sorti_par ?? '—', le: r.sorti_le ?? '', texte, sortie: true };
   }
-  return { taches, suspensions, listeRouge, basculees, derniers: e.derniers ?? {}, premiers: e.premiers };
+  return { taches, suspensions, listeRouge, basculees, derniers: e.derniers ?? {}, premiers: e.premiers, reservations: e.reservations };
 }
 
 /** Applique à la liste des relances les sorties renvoyées par le serveur (sans attendre la relecture). */

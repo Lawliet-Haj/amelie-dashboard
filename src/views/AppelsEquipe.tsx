@@ -7,11 +7,13 @@ import {
 import type { AuthUser, Relance } from '../types';
 import { Chip, TranscriptPanel } from '../ui';
 import {
-  RESULTATS, fileDuJour, groupesDeLaFile, libelleGroupe, prochaine, reservationActive, resultatParCode, lireDemo, ecrireDemo,
+  fileDuJour, groupesDeLaFile, libelleGroupe, prochaine, reservationActive, resultatParCode, lireDemo, ecrireDemo,
   compteurRelances, attitreeDe, automatiqueDuJour, relaisAvantNote, relaisApresNote, texteRelais, RELAIS_RESULTATS, aBasculer, suggestionsListeRouge, suspendue, clePatiente,
-  RESERVATION_MINUTES, PLAFOND_SUSPENSION_JOURS, LIBELLE_JOURS_EQUIPE, LIBELLE_JOURS_ANCIENS, DEMO_VIDE, VERROU_RESULTAT_SECONDES, estRappel,
+  RESERVATION_MINUTES, PLAFOND_SUSPENSION_JOURS, LIBELLE_JOURS_EQUIPE, LIBELLE_JOURS_ANCIENS, DEMO_VIDE, VERROU_RESULTAT_SECONDES, resultatsVerrouilles, estRappel,
   derniersDesTaches, premiersDesTaches, dernierAppelEquipe, LIBELLE_RUBRIQUE, lireModeEquipe, ecrireModeEquipe, jourDeLEtape,
   LIBELLE_SUSPENSION, DATE_BUTOIR_ENVOI_JOURS, COLLEGUES_DEMO,
+  resultatsProposes, cleFiche, reservationDe, dansLeFiltre, confirmationAppel, estResponsable, fichesReservables, repartitionReservations, reservationsUtilisables,
+  type FiltreResa, type Reservation,
   type TacheEquipe, type Demo, type EtatTache, type CodeResultat, type Resultat, type Groupe, type Compteur, type Ecartees,
   type DernierAppel, type Rubrique, type EntreeRouge, type Suspension,
 } from '../lib/appelsEquipe';
@@ -20,14 +22,15 @@ import { aUnTranscript } from '../lib/transcript';
 import { aujourdhuiIso, decalerJours, formatDate, formatDateLongue, formatDateTime, formatJourCourt, jourLocal, telAComposer } from '../lib/format';
 import {
   lireEtatEquipe, prendreDossier, libererDossier, noterAppelLance, noterResultat, leverEffet, etatVersDemo, avecLigne, ligneVersTache,
-  mettreEnListeRouge, historiqueAvecEquipe, marquerOrthop,
-  type EtatServeur, type LigneEquipe, type SortieRelance,
+  mettreEnListeRouge, historiqueAvecEquipe, marquerOrthop, reserverFiches, reattribuerFiches,
+  type EtatServeur, type ResultatReservation, type LigneEquipe, type SortieRelance,
 } from '../lib/appelsEquipeApi';
 import { chronologie, type EvenementAffiche } from '../lib/parcours';
 import { ParcoursPatiente } from './ParcoursPatiente';
 import { ApercuMailEquipe } from './ApercuMailEquipe';
 import { CarteSynchro, LigneSynchro } from './SynchroEquipe';
 import { useSynchroEquipe } from '../lib/useSynchroEquipe';
+import { ReserverMamans, type IssueReservation } from './ReserverMamans';
 
 /**
  * MES APPELS — l'écran de l'équipe recouvrement (parcours V2, 2026-11-30).
@@ -61,7 +64,8 @@ const texteSuspension = (s: Suspension) => (s.type === 'rdv' ? `Elle avait un RD
  * Les choix de la carte qui partent avec la note : « Noté aussi dans ORTHOP » (enregistré, 2026-12-08)
  * et le mail automatique (démo seulement : l'envoi n'est pas activé en réel).
  */
-export interface OptionsNote { orthop: boolean; mailAuto: boolean }
+/** `sansAppel` : noté depuis « Mettre à jour sans appeler » (2026-12-10) — pas compté comme un appel. */
+export interface OptionsNote { orthop: boolean; mailAuto: boolean; sansAppel?: boolean }
 /** « +33658170444 » → « 06 58 17 04 44 » : c'est ce que l'équipe lit et compose. */
 function telLisible(tel: string | null | undefined): string {
   const c = String(tel || '').replace(/\D/g, '');
@@ -169,7 +173,8 @@ function texteMotifRouge(e: EntreeRouge): string {
 function texteDernierAppel(d: DernierAppel, moi: string): string {
   const res = resultatParCode(d.resultat);
   return `${d.par === moi ? 'vous' : d.par} le ${formatDate(d.jour).slice(0, 5)} à ${heure(d.le)} — ${res?.libelle ?? d.resultat}`
-    + (d.date_resultat ? ` (${formatDate(d.date_resultat).slice(0, 5)})` : '');
+    + (d.date_resultat ? ` (${formatDate(d.date_resultat).slice(0, 5)})` : '')
+    + (d.sans_appel ? ' · sans appel' : '');
 }
 
 /**
@@ -179,7 +184,7 @@ function texteDernierAppel(d: DernierAppel, moi: string): string {
  * (commentaire, date) appartient à la patiente affichée, et défini dans la vue, React le
  * recréerait à chaque frappe — la zone de texte perdrait le focus.
  */
-function CarteAppel({ t, etat, moi, auj, compteur, refe, aPrendre, occupe, erreurServeur, token, dernierEquipe, equipeDemo, maquette,
+function CarteAppel({ t, etat, moi, auj, compteur, refe, aPrendre, resa, occupe, erreurServeur, token, dernierEquipe, equipeDemo, maquette,
   onAppeler, onNoter, onPasser, onPause, onHistorique, onTranscript, onListeRouge, onOrthop, onMail }: {
   t: TacheEquipe;
   /**
@@ -207,6 +212,11 @@ function CarteAppel({ t, etat, moi, auj, compteur, refe, aPrendre, occupe, erreu
   refe: string;
   /** Personne ne l'a encore appelée : elle sera à celle qui note le premier appel. */
   aPrendre?: boolean;
+  /**
+   * RÉSERVER SES MAMANS (2026-12-10) : qui l'a réservée (`null` : personne). `undefined` : serveur
+   * d'avant, la fiche montre alors l'ancienne conseillère attitrée.
+   */
+  resa?: { par: string; aMoi: boolean } | null;
   /** Un enregistrement est en cours : les boutons attendent. */
   occupe?: boolean;
   /** Le serveur a refusé ou n'a pas répondu : le résultat n'est PAS enregistré. */
@@ -228,6 +238,12 @@ function CarteAppel({ t, etat, moi, auj, compteur, refe, aPrendre, occupe, erreu
    * rouverte après un clic. Une correction d'un résultat déjà noté n'attend pas.
    */
   const [appelClic, setAppelClic] = useState<number | null>(null);
+  /**
+   * « Mettre à jour sans appeler » (2026-12-10, demande de l'équipe) : pour un dossier qui n'a pas
+   * besoin d'un appel. Tous les résultats se débloquent tout de suite, avec les mêmes effets ; la
+   * note est marquée « sans appel » et ne compte pas comme un appel dans « Activité équipe ».
+   */
+  const [sansAppel, setSansAppel] = useState(false);
   const [maintenant, setMaintenant] = useState(() => Date.now());
   const [mailOuvert, setMailOuvert] = useState(false);
   // « Noté aussi dans ORTHOP » (enregistré) et le mail qui part avec la note (démo seulement).
@@ -247,7 +263,9 @@ function CarteAppel({ t, etat, moi, auj, compteur, refe, aPrendre, occupe, erreu
   const dejaFait = Boolean(etat.resultat);
   const debutAppel = appelClic ?? (etat.appeleLe ? Date.parse(etat.appeleLe) : null);
   const resteSecondes = debutAppel === null ? null : Math.max(0, Math.ceil((debutAppel + VERROU_RESULTAT_SECONDES * 1000 - maintenant) / 1000));
-  const verrouille = !dejaFait && (resteSecondes === null || resteSecondes > 0);
+  const verrouille = resultatsVerrouilles({ dejaFait, sansAppel, resteSecondes });
+  // Une CORRECTION garde « sans appel » tant qu'aucun appel n'a été lancé depuis.
+  const noteSansAppel = dejaFait ? Boolean(etat.sansAppel) && !etat.appeleLe && appelClic === null : sansAppel;
   useEffect(() => {
     if (!verrouille || debutAppel === null) return;
     const id = window.setInterval(() => setMaintenant(Date.now()), 250);
@@ -264,7 +282,7 @@ function CarteAppel({ t, etat, moi, auj, compteur, refe, aPrendre, occupe, erreu
     ...(estRappel(t.groupe) || t.groupe === 'anciens' ? [] : automatiqueDuJour(t.jourParcours)),
   ];
 
-  const options = (): OptionsNote => ({ orthop, mailAuto: maquette && mailAuto && Boolean(r.email) && !etat.mail });
+  const options = (): OptionsNote => ({ orthop, mailAuto: maquette && mailAuto && Boolean(r.email) && !etat.mail, sansAppel: noteSansAppel });
   const choisir = (res: Resultat) => {
     if (verrouille) return;
     setErreur('');
@@ -316,9 +334,15 @@ function CarteAppel({ t, etat, moi, auj, compteur, refe, aPrendre, occupe, erreu
             <Chip texte={`Relance n° ${compteur.n + 1} depuis le ${formatDate(compteur.depuis).slice(0, 5)}`} ton="encours"
               titre={`Déjà ${compteur.n} : ${compteur.ia} appels IA, ${compteur.ecrits} écrits, ${compteur.equipe} appels de l’équipe. Maquette : les écrits sont comptés d’après le calendrier.`} />
             <Chip texte={compteur.palier.texte} ton={compteur.palier.ton} titre="Paliers du document : 1 à 9, 10 à 19, 20 et plus" />
-            {refe && <Chip texte={refe === moi ? 'Votre patiente attitrée' : 'Attitrée à ' + refe} ton={refe === moi ? 'encours' : 'neutre'}
+            {resa !== undefined && (resa
+              ? <>
+                  <Chip texte={resa.aMoi ? 'Votre maman réservée' : 'Réservée par ' + resa.par} ton={resa.aMoi ? 'encours' : 'neutre'}
+                    titre={resa.aMoi ? 'Vous la suivez jusqu’à J+29.' : 'Une collègue la suit jusqu’à J+29. Non bloquant : vous pouvez l’appeler, en cas d’absence notamment.'} />
+                </>
+              : <Chip texte="Non réservée" ton="attente" titre="Personne ne la suit encore : elle sera à vous si vous notez cet appel." />)}
+            {resa === undefined && refe && <Chip texte={refe === moi ? 'Votre patiente attitrée' : 'Attitrée à ' + refe} ton={refe === moi ? 'encours' : 'neutre'}
               titre="Elle reste à la conseillère qui a noté le premier appel avec elle, jusqu’à la fin du parcours. Non bloquant : en cas d’absence, n’importe qui peut l’appeler." />}
-            {!refe && aPrendre && <Chip texte="À prendre" ton="attente"
+            {resa === undefined && !refe && aPrendre && <Chip texte="À prendre" ton="attente"
               titre="Personne de l’équipe ne l’a encore appelée : elle sera votre patiente attitrée si vous notez cet appel, jusqu’à la fin du parcours." />}
           </div>
           {/* Qui l'a appelée à la main la dernière fois (réunion du 2026-12-02) */}
@@ -346,7 +370,12 @@ function CarteAppel({ t, etat, moi, auj, compteur, refe, aPrendre, occupe, erreu
                 vraies patientes, un clic ne doit pas les faire appeler par 3CX. */}
             {/* Format national (« 0972303786 », jamais « +33… ») : c'est ce que 3CX doit composer. */}
             <a href={'tel:' + telAComposer(r.telephone)}
-              onClick={e => { if (maquette) e.preventDefault(); const n = Date.now(); setAppelClic(n); setMaintenant(n); onAppeler(); }}
+              onClick={e => {
+                // La maman d'une collègue : on peut l'appeler, mais on le confirme (2026-12-10).
+                const question = confirmationAppel(nomDe(r), resa);
+                if (question && !window.confirm(question)) { e.preventDefault(); return; }
+                if (maquette) e.preventDefault(); const n = Date.now(); setAppelClic(n); setMaintenant(n); onAppeler();
+              }}
               style={boutonPrincipal} title={maquette ? 'Démonstration : l’appel est simulé, 3CX ne compose rien' : 'Ouvre l’appel dans 3CX'}>
               <Phone size={16} /> {maquette ? 'Appeler (simulé)' : 'Appeler'}
             </a>
@@ -363,6 +392,7 @@ function CarteAppel({ t, etat, moi, auj, compteur, refe, aPrendre, occupe, erreu
             </p>
           )}
           {etat.appeleLe && <p style={{ margin: '6px 0 0', fontSize: 12, color: 'var(--st-encours-fg)' }}>Appel lancé à {heure(etat.appeleLe)}</p>}
+          {!etat.appeleLe && etat.sansAppel && etat.faitLe && <p style={{ margin: '6px 0 0', fontSize: 12, color: 'var(--muted)' }}>Mis à jour sans appel à {heure(etat.faitLe)}</p>}
         </div>
       </div>
 
@@ -399,13 +429,25 @@ function CarteAppel({ t, etat, moi, auj, compteur, refe, aPrendre, occupe, erreu
 
       {/* Le résultat */}
       <p style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap', margin: '16px 0 7px', fontSize: 13, fontWeight: 700, color: 'var(--text)' }}>
-        Résultat de l’appel
+        {noteSansAppel ? 'Résultat (sans appel)' : 'Résultat de l’appel'}
         {verrouille && (
           <span role="status" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12.5, fontWeight: 600, color: 'var(--st-encours-fg)' }}>
             <Clock size={13} />
             {resteSecondes === null
               ? 'Cliquez sur « Appeler » : les résultats se débloquent 15 secondes après.'
               : `Disponible dans ${resteSecondes} s`}
+          </span>
+        )}
+        {verrouille && resteSecondes === null && (
+          <button onClick={() => setSansAppel(true)} style={{ ...lien, fontSize: 12.5 }}
+            title="Pour un dossier qui n’a pas besoin d’un appel : tous les résultats se débloquent, la note est marquée « sans appel » et ne compte pas comme un appel.">
+            Mettre à jour sans appeler
+          </button>
+        )}
+        {sansAppel && !dejaFait && (
+          <span role="status" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 600, color: 'var(--st-encours-fg)' }}>
+            Sans appel : choisissez le résultat. Il ne comptera pas comme un appel.
+            <button onClick={() => setSansAppel(false)} style={{ ...lien, fontSize: 12.5 }}>Annuler</button>
           </span>
         )}
       </p>
@@ -435,12 +477,12 @@ function CarteAppel({ t, etat, moi, auj, compteur, refe, aPrendre, occupe, erreu
         </label>
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
-        {RESULTATS.map(res => {
+        {resultatsProposes(noteSansAppel).map(res => {
           const choisi = avecDate?.code === res.code || (!avecDate && etat.resultat === res.code);
           const avecMail = maquette && mailAuto && Boolean(r.email) && !etat.mail && mailDe(res.code);
           return (
             <button key={res.code} onClick={() => choisir(res)} disabled={occupe || verrouille}
-              title={verrouille ? (resteSecondes === null ? 'Cliquez d’abord sur « Appeler »' : `Disponible dans ${resteSecondes} s`)
+              title={verrouille ? (resteSecondes === null ? 'Cliquez d’abord sur « Appeler », ou sur « Mettre à jour sans appeler »' : `Disponible dans ${resteSecondes} s`)
                 : (res.code === 'jointe_envoie'
                   ? 'Elle s’engage à envoyer son ordonnance : pas de relance jusqu’à la date butoir ; si elle n’est pas arrivée, elle revient le lendemain en « Rappel envoi promis ».'
                   : res.effet) + (avecMail ? ` Mail envoyé avec la note : ${libelleModele(avecMail)}.` : '')}
@@ -571,6 +613,9 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
   const [info, setInfo] = useState('');
   const [recherche, setRecherche] = useState('');
   const [mesDossiers, setMesDossiers] = useState(false);
+  /** Réserver ses mamans (2026-12-10) : ce que montre la file (null : selon le rôle), et la fenêtre de réservation. */
+  const [filtre, setFiltre] = useState<FiltreResa | null>(null);
+  const [reserverOuvert, setReserverOuvert] = useState(false);
   /**
    * L'ONGLET DE JOUR. Un groupe choisi : la liste le montre ET « Patiente suivante » pioche
    * dedans. 'tous' : toute la file. null : automatique (le groupe de la patiente en cours, sinon
@@ -609,7 +654,7 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
   const auj = reel ? (serveur?.jour ?? aujourdhuiIso()) : aujDemo;
   const demo: Demo = useMemo(
     () => (reel ? (serveur ? etatVersDemo(serveur, relances, local.basculees) : { ...DEMO_VIDE, basculees: local.basculees })
-      : { ...local, derniers: derniersDesTaches(local.taches), premiers: premiersDesTaches(local.taches) }),
+      : { ...local, reservations: local.reservations ?? {}, derniers: derniersDesTaches(local.taches), premiers: premiersDesTaches(local.taches) }),
     [reel, serveur, relances, local],
   );
 
@@ -645,6 +690,28 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
   const dansLEquipe = equipe.includes(identite);
   // Les siennes ET celles à prendre : sans ces dernières, une conseillère qui coche ne verrait jamais les nouvelles.
   const filtreMoi = dansLEquipe && mesDossiers && attribution ? (t: TacheEquipe) => { const x = refeDe(t); return x === identite || x === ''; } : undefined;
+  // ── RÉSERVER SES MAMANS (2026-12-10) ──────────────────────────────────────────────
+  // Chaque agente réserve les mamans qu'elle suivra de J+4 à J+29. C'est une INFORMATION : la
+  // maman d'une collègue reste appelable : « Appeler » demande alors confirmation (pas de « relais »,
+  // décision du 2026-12-10). Un serveur d'avant ne donne pas `reservations` : l'ancienne conseillère
+  // attitrée reste alors affichée.
+  const resa = demo.reservations;
+  /** Sans la fiche ORTHOP dans la liste des relances, les réservations ne s'affichent pas (bandeau). */
+  const avecResa = reservationsUtilisables(relances, resa);
+  const resaSansFiches = resa !== undefined && !avecResa;
+  /** Mon identifiant de connexion (le JETON en réel, l'identité jouée en démo). */
+  const moiLogin = reel ? (serveur?.moi.login ?? user.username) : identiteDemo;
+  /** Admin ou responsable facturation et recouvrement : elle attribue les mamans, n'en réserve pas. */
+  const responsable = estResponsable(user.role);
+  const comptesEquipe = useMemo(() => (reel ? serveur?.equipe_comptes ?? [] : equipeDemo.map(n => ({ login: n, par: n }))), [reel, serveur, equipeDemo]);
+  const dansLEquipeResa = comptesEquipe.some(c => c.login === moiLogin);
+  const filtreActif: FiltreResa = filtre ?? (dansLEquipeResa ? 'miennes_et_libres' : 'toutes');
+  const parDe = (login: string) => comptesEquipe.find(c => c.login === login)?.par ?? login;
+  const filtreListe = avecResa ? (x: TacheEquipe) => dansLeFiltre(x, filtreActif, moiLogin, resa) : filtreMoi;
+  /** « Patiente suivante » sert ce que montre le filtre : par défaut, mes mamans et les non réservées. */
+  const filtrePioche = filtreListe;
+  const fiches = useMemo(() => (avecResa ? fichesReservables(relances, auj, demo) : []), [avecResa, relances, auj, demo]);
+  const texteResa = (x: TacheEquipe) => { const r = reservationDe(x, resa); return r ? (r.login === moiLogin ? 'à vous' : 'à ' + r.par) : 'non réservée'; };
   const compteurDe = (r: Relance, ids: number[]) => compteurRelances(r, ids, auj, demo, reel ? serveur?.comptes : undefined);
 
   /** Une écriture LOCALE : la démo, et en réel les seules bascules J+30. Jamais au serveur. */
@@ -711,15 +778,18 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
     let vus = etatsVus;
     // Plusieurs essais : une collègue peut avoir pris la même patiente une seconde avant.
     for (let essai = 0; essai < 8; essai++) {
-      let t = prochaine(fileVue, vus, identite, sauf, groupe, filtreMoi);
+      let t = prochaine(fileVue, vus, identite, sauf, groupe, filtrePioche);
       if (!t && groupe !== undefined) {
         const fini = groupe;
-        t = prochaine(fileVue, vus, identite, sauf, undefined, filtreMoi);
+        t = prochaine(fileVue, vus, identite, sauf, undefined, filtrePioche);
         setInfo(t ? `${libelleGroupe(fini)} est terminé : on passe à ${libelleGroupe(t.groupe)}.` : `${libelleGroupe(fini)} est terminé.`);
         setOnglet(null);
         groupe = undefined;
       }
-      if (!t) { setCourantCle(null); return; }
+      if (!t) {
+        setCourantCle(null);
+        return;
+      }
       const r = await reserver(t);
       if (r.ok) { setCourantCle(t.cle); return; }
       if (!r.ligne) { setInfo('Impossible de réserver la patiente suivante : ' + r.erreur + '.'); setCourantCle(null); return; }
@@ -746,7 +816,7 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
     if (reel) {
       setOccupe(true);
       const r = await noterResultat(user.token, { relance_id: t.r.id, ids: t.ids, jour_parcours: jourDeLEtape(t), resultat: code, date_resultat: date, commentaire,
-                                                  ...(options.orthop ? { orthop: true } : {}) });
+                                                  ...(options.orthop ? { orthop: true } : {}), ...(options.sansAppel ? { sans_appel: true } : {}) });
       setOccupe(false);
       if (!r.ok) { if (r.ligne) appliquerLigne(r.ligne); setErreurCarte('Non enregistré : ' + r.erreur + '.'); return; }
       appliquerLigne(r.data.ligne);
@@ -760,6 +830,7 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
                                                  resultat: code, dateResultat: date, commentaire, faitPar: identite, faitLe: maintenant,
                                                  jourParcours: d.taches[t.cle]?.jourParcours ?? jourDeLEtape(t),
                                                  orthop: options.orthop || d.taches[t.cle]?.orthop || undefined,
+                                                 sansAppel: options.sansAppel || undefined,
                                                  mail: d.taches[t.cle]?.mail ?? mailParti ?? undefined } };
         const suspensions = { ...d.suspensions };
         const listeRouge = { ...d.listeRouge };
@@ -780,12 +851,19 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
         } else if ((avant === 'refus' || avant === 'numero_invalide') && listeRouge[t.patiente]?.motif === avant) {
           delete listeRouge[t.patiente];
         }
-        return { ...d, taches, suspensions, listeRouge };
+        // Comme le serveur (2026-12-10) : noter un appel sur une maman LIBRE de J+4 à J+29 la réserve.
+        const reservations = { ...(d.reservations ?? {}) };
+        const b = cleFiche(t.r);
+        if (b && !reservations[b] && dansLEquipeResa && t.r.date_echeance && t.jourParcours >= 4 && t.jourParcours <= 29) {
+          reservations[b] = { par: identite, login: moiLogin, le: maintenant, origine: 'appel', echeance_ref: t.r.date_echeance };
+        }
+        return { ...d, taches, suspensions, listeRouge, reservations };
       });
     }
     setDernier({ cle: t.cle, nom: nomDe(t.r), libelle: (resultatParCode(code)?.libelle ?? code)
       + (date && code === 'jointe_envoie' ? `, date butoir le ${formatDate(date)}` : '')
       + (options.orthop ? ' · noté dans ORTHOP' : '')
+      + (options.sansAppel ? ' · sans appel' : '')
       + (mailParti ? ` · mail « ${mailParti.objet} » envoyé (démonstration : rien n’est parti)` : '') });
     setInfo('');
     if (corrigeait) { setCourantCle(null); return; }
@@ -872,6 +950,60 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
     setLocal({ ...DEMO_VIDE }); ecrireDemo({ ...DEMO_VIDE }); setCourantCle(null); setDernier(null); setInfo('');
   };
 
+  // ── Réserver, attribuer (2026-12-10 ; pas de « rendre » : seule la responsable réattribue). En réel, le SERVEUR tranche ; en démo, ce navigateur. ──
+  const texteReservation = (d: ResultatReservation): string => {
+    const parts = [`${d.reservees.length} ${pluriel(d.reservees.length, 'maman réservée', 'mamans réservées')}`];
+    const parPar = new Map<string, number>();
+    for (const x of d.deja) parPar.set(x.par, (parPar.get(x.par) ?? 0) + 1);
+    for (const [par, n] of parPar) parts.push(`${n} déjà ${pluriel(n, 'réservée', 'réservées')} par ${par}, non ${pluriel(n, 'ajoutée', 'ajoutées')}`);
+    if (d.hors_file.length) parts.push(`${d.hors_file.length} plus dans la file (ordonnance reçue, sortie ou hors J+4 → J+29)`);
+    return parts.join(' · ') + '.';
+  };
+  const reserverMamans = async (benefs: string[]): Promise<IssueReservation> => {
+    if (reel) {
+      const r = await reserverFiches(user.token, benefs);
+      if (!r.ok) return { ok: false, erreur: r.erreur };
+      void charger();
+      return { ok: true, texte: texteReservation(r.data) };
+    }
+    const parFiche = new Map(fiches.map(x => [x.benef, x]));
+    const res: Record<string, Reservation> = { ...(local.reservations ?? {}) };
+    const d: ResultatReservation = { reservees: [], deja: [], hors_file: [] };
+    const le = new Date().toISOString();
+    for (const b of benefs) {
+      const fi = parFiche.get(b);
+      if (!fi) { d.hors_file.push(b); continue; }
+      const x = res[b];
+      if (x && x.login !== moiLogin) { d.deja.push({ benef: b, par: x.par }); continue; }
+      res[b] = { par: identite, login: moiLogin, le, origine: 'choix', echeance_ref: fi.r.date_echeance ?? auj };
+      d.reservees.push(b);
+    }
+    majDemo(x => ({ ...x, reservations: res }));
+    return { ok: true, texte: texteReservation(d) };
+  };
+  const reattribuerMamans = async (benefs: string[], a: string | null): Promise<IssueReservation> => {
+    const texte = (n: number) => a ? `${n} ${pluriel(n, 'maman attribuée', 'mamans attribuées')} à ${parDe(a)}.` : `${n} ${pluriel(n, 'maman rendue', 'mamans rendues')} libres.`;
+    if (reel) {
+      const r = await reattribuerFiches(user.token, { benefs, a });
+      if (!r.ok) return { ok: false, erreur: r.erreur };
+      void charger();
+      return { ok: true, texte: texte(r.data.modifiees) };
+    }
+    const parFiche = new Map(fiches.map(x => [x.benef, x]));
+    const res = { ...(local.reservations ?? {}) };
+    const le = new Date().toISOString();
+    let n = 0;
+    for (const b of benefs) {
+      const fi = parFiche.get(b);
+      if (a === null) { if (res[b]) { delete res[b]; n++; } continue; }
+      if (!fi) continue;
+      res[b] = { par: parDe(a), login: a, le, origine: 'admin', echeance_ref: fi.r.date_echeance ?? auj };
+      n++;
+    }
+    majDemo(x => ({ ...x, reservations: res }));
+    return { ok: true, texte: texte(n) };
+  };
+
   // Les compteurs : ceux de la FILE DU JOUR en tête d'écran, ceux des anciens dans leur onglet.
   const compter = (ts: TacheEquipe[]) => {
     const total = ts.length;
@@ -888,7 +1020,8 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
   // (2026-12-08) Mes appels du jour pas encore reportés dans ORTHOP — UN par patiente, même à
   // plusieurs dossiers —, et la répartition de la file par conseillère attitrée.
   const aReporterOrthop = fileJour.concat(anciens).filter(t => { const e = etats[t.cle]; return e?.resultat && e.faitPar === identite && !e.orthop; }).length;
-  const repartition = attribution ? equipe.map(nom => {
+  const repartitionResa = avecResa ? repartitionReservations(fileJour, resa, etats) : null;
+  const repartition = attribution && !avecResa ? equipe.map(nom => {
     const siennes = fileJour.filter(t => refeDe(t) === nom);
     const faites = siennes.filter(t => etats[t.cle]?.resultat).length;
     return { nom, total: siennes.length, faites };
@@ -910,7 +1043,7 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
   const q = sansAccents(recherche.trim());
   const chiffres = recherche.replace(/\D/g, '');
   const filtrer = (ts: TacheEquipe[]) => ts.filter(t =>
-    (!filtreMoi || filtreMoi(t))
+    (!filtreListe || filtreListe(t))
     && (!q || (chiffres.length >= 4 && String(t.r.telephone).replace(/\D/g, '').includes(chiffres.replace(/^0/, ''))) || sansAccents(nomDe(t.r)).includes(q)));
   const filtrees = filtrer(fileJour);
   const anciensFiltres = filtrer(anciens);
@@ -967,7 +1100,7 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
       <span style={{ minWidth: 0 }}>
         <span style={{ display: 'block', fontWeight: 700, fontSize: 13, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{nomDe(t.r)}</span>
         <span style={{ display: 'block', fontSize: 12, color: 'var(--muted)' }}>
-          {telLisible(t.r.telephone)}{refeDe(t) ? <> · réf. {refeDe(t) === identite ? 'vous' : refeDe(t)}</> : attribution ? <> · à prendre</> : null}
+          {telLisible(t.r.telephone)}{avecResa ? <> · {texteResa(t)}</> : refeDe(t) ? <> · réf. {refeDe(t) === identite ? 'vous' : refeDe(t)}</> : attribution ? <> · à prendre</> : null}
           {(t.retard ?? 0) > 0 && (
             <strong style={{ color: 'var(--st-attente-fg)', fontWeight: 700, whiteSpace: 'nowrap' }}
               title={`Son appel de J+${jourDeLEtape(t)} n’a pas encore été fait (week-end, jour férié ou journée pas terminée) : elle reste dans ce groupe jusqu’à l’appel.`}>
@@ -1024,6 +1157,7 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
       {courant ? (
         <CarteAppel key={courant.cle} t={courant} etat={etats[courant.cle] ?? {}} moi={identite} auj={auj}
           compteur={compteurDe(courant.r, courant.ids)} refe={refeDe(courant)} aPrendre={attribution && !refeDe(courant)} occupe={occupe} erreurServeur={erreurCarte}
+          resa={avecResa ? (() => { const x = reservationDe(courant, resa); return x ? { par: x.par, aMoi: x.login === moiLogin } : null; })() : undefined}
           token={user.token} dernierEquipe={dernierAppelEquipe(courant.ids, demo.derniers)} equipeDemo={equipeDemoDe(courant.ids)}
           onListeRouge={async motif => {
             const err = await mettreEnRouge(courant.patiente, 'liste_rouge', motif);
@@ -1268,7 +1402,7 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
           {aReporterOrthop > 0 && <> · <strong style={{ color: 'var(--st-attente-fg)' }}>{aReporterOrthop} à reporter dans ORTHOP</strong></>}
         </span>
       </div>
-      <div style={{ height: 7, background: 'var(--blue-faint)', border: '1px solid var(--border)', borderRadius: 999, overflow: 'hidden', marginBottom: repartition.length ? 6 : 12 }}
+      <div style={{ height: 7, background: 'var(--blue-faint)', border: '1px solid var(--border)', borderRadius: 999, overflow: 'hidden', marginBottom: repartition.length || repartitionResa ? 6 : 12 }}
         role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="Appels faits par l’équipe">
         <div style={{ width: pct + '%', height: '100%', background: 'var(--st-ok-fg)', transition: 'width .3s' }} />
       </div>
@@ -1281,6 +1415,23 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
             <span key={x.nom}><strong style={{ color: 'var(--text)' }}>{x.nom === identite ? 'vous' : x.nom}</strong> {x.faites} / {x.total}</span>
           ))}
           <span><strong style={{ color: 'var(--text)' }}>à prendre</strong> {aPrendreJour}</span>
+        </p>
+      )}
+
+      {resaSansFiches && (
+        <p role="alert" style={{ margin: '0 0 12px', fontSize: 12.5, color: 'var(--st-attente-fg)' }}>
+          Les réservations ne peuvent pas s’afficher : la liste des relances ne porte pas encore la fiche ORTHOP des mamans. Prévenez le responsable.
+        </p>
+      )}
+      {/* Les réservations de la file du jour (2026-12-10) */}
+      {repartitionResa && (
+        <p style={{ margin: '0 0 12px', fontSize: 12.5, color: 'var(--text-2)', display: 'flex', flexWrap: 'wrap', gap: '2px 14px' }}
+          title="Chaque agente réserve les mamans qu’elle suit de J+4 à J+29 (« faites » : appel noté aujourd’hui). Non bloquant : en cas d’absence, les collègues peuvent appeler ses mamans (« Appeler » demande alors confirmation).">
+          <span style={{ color: 'var(--muted)' }}>Réservées :</span>
+          {[...repartitionResa.parLogin].sort((a, b) => Number(b.login === moiLogin) - Number(a.login === moiLogin)).map(x => (
+            <span key={x.login}><strong style={{ color: 'var(--text)' }}>{x.login === moiLogin ? 'vous' : x.par}</strong> {x.faites} / {x.total}</span>
+          ))}
+          <span><strong style={{ color: 'var(--text)' }}>non réservées</strong> {repartitionResa.libres}</span>
         </p>
       )}
 
@@ -1298,6 +1449,11 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
         {/* Les tableaux de bord ne sont plus ici : entrée de menu « Activité équipe » (2026-12-03). */}
       </div>
 
+      {reserverOuvert && avecResa && (
+        <ReserverMamans fiches={fiches} moi={moiLogin} admin={responsable} equipe={comptesEquipe}
+          onReserver={reserverMamans} onReattribuer={reattribuerMamans} onFermer={() => setReserverOuvert(false)} />
+      )}
+
       {vue === 'appels' && (
         <div className="ae-deux">
           <div className="ae-carte" ref={carteRef}>{zoneAppel}</div>
@@ -1310,7 +1466,24 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
               {LIBELLE_JOURS_EQUIPE} et les rappels
               {anc.restant > 0 && <> · <button onClick={() => setVue('anciens')} style={{ ...lien, fontSize: 12.5 }}>{anc.restant} {pluriel(anc.restant, 'dossier ancien', 'dossiers anciens')} à part</button></>}
             </span>
-            {dansLEquipe && attribution && (
+            {avecResa ? (
+              <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <select value={typeof filtreActif === 'object' ? 'c:' + filtreActif.collegue : filtreActif} aria-label="Mamans affichées"
+                  onChange={e => { const v = e.target.value; setFiltre(v.startsWith('c:') ? { collegue: v.slice(2) } : v as FiltreResa); setInfo(''); }}
+                  style={{ minHeight: 34, padding: '0 8px', borderRadius: 'var(--r-md)', border: '1px solid var(--border)', fontFamily: 'inherit', fontSize: 12.5, background: 'white', color: 'var(--text)' }}>
+                  {dansLEquipeResa && <option value="miennes_et_libres">Mes mamans et les non réservées</option>}
+                  {dansLEquipeResa && <option value="miennes">Mes mamans</option>}
+                  <option value="libres">Non réservées</option>
+                  <option value="toutes">Toutes les mamans</option>
+                  {comptesEquipe.filter(c => c.login !== moiLogin).map(c => <option key={c.login} value={'c:' + c.login}>Mamans de {c.par}</option>)}
+                </select>
+                {(dansLEquipeResa || responsable) && (
+                  <button onClick={() => setReserverOuvert(true)} style={boutonDiscret}>
+                    <UserCheck size={13} /> {responsable ? 'Attribuer des mamans' : 'Réserver des mamans'} ({fiches.filter(x => !x.reservation).length} non réservées)
+                  </button>
+                )}
+              </span>
+            ) : dansLEquipe && attribution && (
               <label style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, color: 'var(--text-2)', cursor: 'pointer' }}>
                 <input type="checkbox" checked={mesDossiers} onChange={e => setMesDossiers(e.target.checked)} /> Mes patientes et celles à prendre
               </label>
@@ -1321,7 +1494,6 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
                 aria-label="Retrouver une patiente" style={{ border: 'none', outline: 'none', flex: 1, fontFamily: 'inherit', fontSize: 13, background: 'transparent' }} />
             </label>
           </div>
-
           {/* La bande de jours : « Tous », les rappels, J+29 … J+4. Les anciens ont leur onglet. */}
           <div role="tablist" aria-label="Jours de la file" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
             {(() => {

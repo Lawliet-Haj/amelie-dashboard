@@ -19,6 +19,7 @@ import { ActiviteEquipe } from './views/PilotageEquipe';
 import { FacturationView } from './views/FacturationView';
 import type { Rappel, RecentCall } from './types';
 import { Portal } from './lib/Portal';
+import { estResponsable } from './lib/appelsEquipe';
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, ArcElement, Tooltip, Legend);
 
@@ -2567,7 +2568,7 @@ export default function App() {
     // accepte) ; la vue nominative « Équipe » reste réservée à l'admin, PAR LE SERVEUR.
     // ⚠️ (2026-12-08) Seul l'admin voit l'activité de l'équipe ; les autres ne voient que la leur :
     // le menu et le titre le disent (« Mon activité »).
-    { id: 'activite',     label: user.role === 'admin' ? 'Activité équipe' : 'Mon activité', icon: Activity, visibleRoles: ['admin', 'recouvrement', 'facturation'] },
+    { id: 'activite',     label: estResponsable(user.role) ? 'Activité équipe' : 'Mon activité', icon: Activity, visibleRoles: ['admin', 'recouvrement', 'facturation'] },
     { id: 'facturation', label: 'Facturation',        icon: Receipt,       visibleRoles: ['admin', 'facturation'] },
     { id: 'users',        label: 'Utilisateurs',      icon: Users,         visibleRoles: ['admin'] },
     // ⚠️ (2026-12-08) Réservé à l'ADMIN — décision de l'utilisateur. Les rôles recouvrement et
@@ -2583,7 +2584,7 @@ export default function App() {
     rappels:      'Rappels',
     anomalies:    'Anomalies',
     recouvrement: 'Recouvrement',
-    activite:     user.role === 'admin' ? 'Activité de l’équipe' : 'Mon activité',
+    activite:     estResponsable(user.role) ? 'Activité de l’équipe' : 'Mon activité',
     facturation:  'Facturation',
     users:        'Utilisateurs',
     parametres:   'Paramètres',
@@ -2746,7 +2747,7 @@ export default function App() {
               <div style={{ fontSize: 10.5, color: 'var(--muted)' }}>
                 {user.role === 'admin' ? '🛡 Admin'
                   : user.role === 'recouvrement' ? '💼 Recouvrement'
-                  : user.role === 'facturation' ? '🧾 Facturation + Recouvrement'
+                  : user.role === 'facturation' ? '🧾 Responsable facturation et recouvrement'
                   : '👤 Conseillère'}
               </div>
             </div>

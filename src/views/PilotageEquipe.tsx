@@ -3,7 +3,7 @@ import { Chart as ChartJS, CategoryScale, LinearScale, BarElement, Tooltip, Lege
 import { Bar } from 'react-chartjs-2';
 import { RefreshCw, Info, Award, Users, User, FlaskConical, CalendarRange, ListChecks } from 'lucide-react';
 import type { AuthUser, Relance } from '../types';
-import { resultatParCode, lireDemo, lireModeEquipe, derniersDesTaches, premiersDesTaches, COLLEGUES_DEMO, type EtatTache } from '../lib/appelsEquipe';
+import { estResponsable, resultatParCode, lireDemo, lireModeEquipe, derniersDesTaches, premiersDesTaches, COLLEGUES_DEMO, type EtatTache } from '../lib/appelsEquipe';
 import { ParcoursPatiente } from './ParcoursPatiente';
 import { statsEquipe, lireEtatEquipe, etatVersDemo, type StatsEquipe, type RecueStat, type EtatServeur } from '../lib/appelsEquipeApi';
 import { fetchRelances } from '../lib/relancesApi';
@@ -149,9 +149,11 @@ const barreSegments: React.CSSProperties = { display: 'inline-flex', gap: 2, bac
  * s'y distinguent mal, d'où des barres sur une même ligne de base, du plus fréquent au plus rare,
  * une seule couleur. Chaque barre a la longueur de sa part ; le nombre et la part sont écrits.
  */
-function Repartition({ parts, lances }: { parts: PartResultat[]; lances: number }) {
+/** Les mises à jour SANS APPEL (2026-12-10) : comptées à part, jamais parmi les appels. */
+const texteSansAppel = (n: number) => `${n} ${pluriel(n, 'mise à jour sans appel', 'mises à jour sans appel')}, pas comptée${n > 1 ? 's' : ''} comme appel${n > 1 ? 's' : ''}`;
+function Repartition({ parts, lances, sansAppel = 0 }: { parts: PartResultat[]; lances: number; sansAppel?: number }) {
   const total = parts.reduce((s, p) => s + p.n, 0);
-  if (!total) return <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>Aucun résultat noté sur la période.</p>;
+  if (!total) return <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>Aucun résultat d’appel noté sur la période{sansAppel > 0 ? ` (${texteSansAppel(sansAppel)})` : ''}.</p>;
   return (
     <>
       <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 7 }}>
@@ -174,6 +176,7 @@ function Repartition({ parts, lances }: { parts: PartResultat[]; lances: number 
       <p style={{ margin: '10px 0 0', fontSize: 12, color: 'var(--muted)' }}>
         Sur {total} {pluriel(total, 'appel noté', 'appels notés')}
         {lances > 0 && <>, sans compter {lances} {pluriel(lances, 'appel lancé', 'appels lancés')} sans résultat noté</>}.
+        {sansAppel > 0 && <> En plus : {texteSansAppel(sansAppel)}.</>}
       </p>
     </>
   );
@@ -330,7 +333,7 @@ function CarteFileDuJour({ a, jour, erreur }: { a: AvanceeFile | null; jour: str
           {a.parAgent && a.parAgent.length > 0 && (
             <div style={{ marginTop: 10, overflowX: 'auto' }}>
               <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 420 }}>
-                <thead><tr><th style={th}>Conseillère attitrée</th><th style={th}>Ses patientes</th><th style={th}>Faites</th><th style={th}>Restantes</th><th style={{ ...th, width: 200 }}>Avancée</th></tr></thead>
+                <thead><tr><th style={th}>{a.parReservation ? 'Agente' : 'Conseillère attitrée'}</th><th style={th}>{a.parReservation ? 'Ses mamans réservées' : 'Ses patientes'}</th><th style={th}>Faites</th><th style={th}>Restantes</th><th style={{ ...th, width: 200 }}>Avancée</th></tr></thead>
                 <tbody>
                   {a.parAgent.map(x => {
                     const p = pctDe(x.faites, x.total);
@@ -351,15 +354,17 @@ function CarteFileDuJour({ a, jour, erreur }: { a: AvanceeFile | null; jour: str
                   })}
                   {(a.aPrendre ?? 0) > 0 && (
                     <tr>
-                      <td style={{ ...td, fontStyle: 'italic', color: 'var(--text-2)' }}>À prendre</td>
+                      <td style={{ ...td, fontStyle: 'italic', color: 'var(--text-2)' }}>{a.parReservation ? 'Non réservées' : 'À prendre'}</td>
                       <td style={td}>{a.aPrendre}</td><td style={td}>—</td><td style={td}>{a.aPrendre}</td>
-                      <td style={{ ...td, color: 'var(--muted)', fontSize: 12 }}>pas encore appelées par l’équipe</td>
+                      <td style={{ ...td, color: 'var(--muted)', fontSize: 12 }}>{a.parReservation ? 'personne ne les a encore réservées' : 'pas encore appelées par l’équipe'}</td>
                     </tr>
                   )}
                 </tbody>
               </table>
               <p style={{ margin: '6px 0 0', fontSize: 11.5, color: 'var(--muted)' }}>
-                Une patiente devient attitrée à la conseillère qui note le premier appel avec elle (le plus souvent à J+4), et le reste jusqu’à la fin du parcours. En cas d’absence, les collègues prennent le relais : tout reste tracé à leur nom.
+                {a.parReservation
+                  ? 'Chaque agente réserve les mamans qu’elle suit de J+4 à J+29 (« Faites » : appel noté aujourd’hui). En cas d’absence, les collègues peuvent appeler ses mamans : tout reste tracé à leur nom.'
+                  : 'Une patiente devient attitrée à la conseillère qui note le premier appel avec elle (le plus souvent à J+4), et le reste jusqu’à la fin du parcours. En cas d’absence, les collègues prennent le relais : tout reste tracé à leur nom.'}
               </p>
             </div>
           )}
@@ -423,7 +428,7 @@ function ResultatsEtEntonnoir({ s, t, plusieursJours }: { s: StatsEquipe; t: Tot
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 12, marginTop: 18 }}>
       <section style={{ ...carte, padding: '12px 14px' }}>
         <h3 style={{ ...titre, margin: '0 0 10px' }}>Répartition des résultats</h3>
-        <Repartition parts={repartition(s.appels)} lances={t.lances} />
+        <Repartition parts={repartition(s.appels)} lances={t.lances} sansAppel={t.sansAppel} />
       </section>
       <section style={{ ...carte, padding: '12px 14px' }}>
         <h3 style={{ ...titre, margin: '0 0 10px' }}>De l’appel à l’ordonnance</h3>
@@ -511,7 +516,8 @@ function PilotageEquipe({ user, reel, auj, identite: identiteLocale, taches, rel
   onParcours: (ids: number[], nom: string) => void;
 }) {
   // ⚠️ La vue « Équipe » (nominative) est réservée à l'admin. En démo, on joue tous les rôles.
-  const voitEquipe = reel ? user.role === 'admin' : true;
+  // Et la responsable facturation et recouvrement (2026-12-10) : le serveur lui rend aussi les noms.
+  const voitEquipe = reel ? estResponsable(user.role) : true;
   const [vue, setVue] = useState<'moi' | 'equipe'>('moi');
   const [periode, setPeriode] = useState<Periode>('semaine');
   /** La période libre (V1, 2026-12-08) : appliquée seulement une fois vérifiée (`verifierPeriode`). */
@@ -573,7 +579,7 @@ function PilotageEquipe({ user, reel, auj, identite: identiteLocale, taches, rel
     if (!relancesFile) return null;
     if (!reel) {
       const d = lireDemo();
-      return avanceeFile(relancesFile, auj, { ...d, derniers: derniersDesTaches(d.taches), premiers: premiersDesTaches(d.taches) }, [identiteLocale, ...COLLEGUES_DEMO], true);
+      return avanceeFile(relancesFile, auj, { ...d, reservations: d.reservations ?? {}, derniers: derniersDesTaches(d.taches), premiers: premiersDesTaches(d.taches) }, [identiteLocale, ...COLLEGUES_DEMO], true);
     }
     if (!etatFile) return null;
     // Les bascules J+30 sont encore une maquette locale : celles de ce navigateur, comme « Mes appels ».
@@ -821,7 +827,7 @@ function PilotageEquipe({ user, reel, auj, identite: identiteLocale, taches, rel
           {' '}« Pour 100 jointes » rapporte les ordonnances reçues sur la période aux patientes jointes sur la même période ; le délai part du dernier appel noté.
           {' '}L’étape est le J+N du parcours le jour de l’appel (compté depuis la fin de location), et une ordonnance compte à l’étape du dernier appel noté ;
           l’heure est celle du clic sur « Appeler ». Une patiente à plusieurs dossiers compte pour un seul appel.
-          {vueEffective === 'moi' && voitEquipe === false && ' Vous ne voyez que vos propres chiffres : ceux de l’équipe sont réservés aux administrateurs.'}
+          {vueEffective === 'moi' && voitEquipe === false && ' Vous ne voyez que vos propres chiffres : ceux de l’équipe sont réservés à la responsable.'}
           {' '}« Réponse favorable » : va l’envoyer, dit l’avoir envoyée, RDV médical ou promesse de paiement.
           {' '}Pas encore disponibles : montants récupérés, durée des appels (elle est dans 3CX, pas ici), mails de l’équipe (envoi pas encore activé).
         </span>
