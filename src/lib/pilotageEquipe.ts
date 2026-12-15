@@ -16,6 +16,7 @@ import {
 } from './appelsEquipe';
 import type { LigneStat, LigneStatEtape, LigneStatHeure, RecueStat, StatsEquipe } from './appelsEquipeApi';
 import { decalerJours, jourLocal, parseUtc } from './format';
+import { affichageItv, aReporterALaMain, itvDeLaTache, type ItvEquipe } from './itvEquipe';
 
 /** `perso` : une période choisie au calendrier (V1 du pilotage, 2026-12-08). */
 export type Periode = 'jour' | 'semaine' | 'mois' | 'perso';
@@ -399,8 +400,12 @@ export interface AvanceeFile {
  * fonctions (`fileDuJour`, `reservationActive`), mêmes exclusions, dossiers anciens à part.
  * `equipe` : la file par conseillère attitrée (vide ou absente : pas de répartition).
  * `mailsDemo` : compter les mails simulés de la démo.
+ * `itvs` (2026-12-14) : les interventions ORTHOP automatiques du jour, rendues par `etat`. Une note
+ * dont l'intervention est créée (ou en cours) n'est plus « à reporter » ; seules comptent les notes
+ * sans intervention et celles auxquelles le serveur a renoncé — comme l'en-tête de « Mes appels ».
  */
-export function avanceeFile(relances: Relance[], auj: string, demo: Demo, equipe?: string[], mailsDemo = false): AvanceeFile {
+export function avanceeFile(relances: Relance[], auj: string, demo: Demo, equipe?: string[], mailsDemo = false,
+                            itvs?: Record<string, ItvEquipe>): AvanceeFile {
   const toutes = fileDuJour(relances, auj, demo).taches;
   const file = toutes.filter(t => t.groupe !== 'anciens');
   const faites = file.filter(t => demo.taches[t.cle]?.resultat).length;
@@ -430,7 +435,13 @@ export function avanceeFile(relances: Relance[], auj: string, demo: Demo, equipe
   }
   // Ce qui reste à reporter dans ORTHOP : UNE fois par patiente, même à plusieurs dossiers
   // (« noter » écrit une ligne par dossier), dossiers anciens compris.
-  out.aReporterOrthop = toutes.filter(t => { const e = demo.taches[t.cle]; return e?.resultat && !e.orthop; }).length;
+  out.aReporterOrthop = toutes.filter(t => {
+    const e = demo.taches[t.cle];
+    if (!e?.resultat) return false;
+    // Sans prévision (aMoi faux) : seule une intervention connue du serveur retire la note du compte.
+    const itv = affichageItv({ itvActive: false, itv: itvDeLaTache(t.ids, itvs, e.faitLe), faitLe: e.faitLe, aMoi: false, maintenant: 0 });
+    return aReporterALaMain({ orthop: Boolean(e.orthop), itv });
+  }).length;
   if (mailsDemo) out.mails = toutes.filter(t => demo.taches[t.cle]?.mail).length;
   return out;
 }

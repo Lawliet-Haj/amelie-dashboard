@@ -25,6 +25,7 @@ import {
   mettreEnListeRouge, historiqueAvecEquipe, marquerOrthop, reserverFiches, reattribuerFiches,
   type EtatServeur, type ResultatReservation, type LigneEquipe, type SortieRelance,
 } from '../lib/appelsEquipeApi';
+import { affichageItv, aReporterALaMain, itvDeLaTache, commentaireManque, PHRASES_ITV, type AffichageItv } from '../lib/itvEquipe';
 import { chronologie, type EvenementAffiche } from '../lib/parcours';
 import { ParcoursPatiente } from './ParcoursPatiente';
 import { ApercuMailEquipe } from './ApercuMailEquipe';
@@ -86,6 +87,11 @@ const boutonDiscret: React.CSSProperties = {
 const lien: React.CSSProperties = {
   border: 'none', background: 'none', padding: 0, cursor: 'pointer', color: 'var(--blue)', fontWeight: 600, fontSize: 12.5,
   display: 'inline-flex', alignItems: 'center', gap: 4, fontFamily: 'inherit',
+};
+/** Une phrase en un clic (intervention automatique, 2026-12-14) : elle remplit le commentaire. */
+const pucePhrase: React.CSSProperties = {
+  minHeight: 28, padding: '0 11px', borderRadius: 999, border: '1px solid var(--st-encours-bd)', background: 'white',
+  color: 'var(--st-encours-fg)', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12.5, fontWeight: 600,
 };
 const carte: React.CSSProperties = { background: 'white', border: '1px solid var(--border)', borderRadius: 'var(--r-xl)', overflow: 'hidden' };
 const th: React.CSSProperties = { textAlign: 'left', padding: '8px 12px', fontSize: 11, fontWeight: 700, letterSpacing: '.3px', textTransform: 'uppercase', color: 'var(--muted)', background: '#f8fafc', borderBottom: '1px solid var(--border)' };
@@ -185,8 +191,19 @@ function texteDernierAppel(d: DernierAppel, moi: string): string {
  * recréerait à chaque frappe — la zone de texte perdrait le focus.
  */
 function CarteAppel({ t, etat, moi, auj, compteur, refe, aPrendre, resa, occupe, erreurServeur, token, dernierEquipe, equipeDemo, maquette,
+  itvActive = false, itvAllumee = false, itv = null, estAdmin = false,
   onAppeler, onNoter, onPasser, onPause, onHistorique, onTranscript, onListeRouge, onOrthop, onMail }: {
   t: TacheEquipe;
+  /**
+   * L'INTERVENTION ORTHOP AUTOMATIQUE (2026-12-14, `itvEquipe.ts`). `itvActive` : le serveur crée une
+   * intervention pour mes notes — le commentaire devient obligatoire et l'état de l'intervention
+   * remplace la case « Noté aussi dans ORTHOP ». `itvAllumee` sans `itvActive` : pas pour mon compte.
+   */
+  itvActive?: boolean;
+  itvAllumee?: boolean;
+  /** Où en est l'intervention de la note du jour (`null` : rien à dire). */
+  itv?: AffichageItv | null;
+  estAdmin?: boolean;
   /**
    * Mode démo : l'appel est simulé, et le mail part pour de faux (avec la note ou depuis le bouton
    * « Mail »). En réel, l'envoi des mails n'est pas activé : aperçu seulement.
@@ -261,6 +278,8 @@ function CarteAppel({ t, etat, moi, auj, compteur, refe, aPrendre, resa, occupe,
   };
   const r = t.r;
   const dejaFait = Boolean(etat.resultat);
+  /** La note du jour est suivie par une intervention automatique (voir `affichageItv`). */
+  const suivie = dejaFait && itv !== null;
   const debutAppel = appelClic ?? (etat.appeleLe ? Date.parse(etat.appeleLe) : null);
   const resteSecondes = debutAppel === null ? null : Math.max(0, Math.ceil((debutAppel + VERROU_RESULTAT_SECONDES * 1000 - maintenant) / 1000));
   const verrouille = resultatsVerrouilles({ dejaFait, sansAppel, resteSecondes });
@@ -283,18 +302,34 @@ function CarteAppel({ t, etat, moi, auj, compteur, refe, aPrendre, resa, occupe,
   ];
 
   const options = (): OptionsNote => ({ orthop, mailAuto: maquette && mailAuto && Boolean(r.email) && !etat.mail, sansAppel: noteSansAppel });
+  /**
+   * Intervention automatique : un résultat cliqué SANS commentaire n'est pas enregistré, il attend
+   * ici le commentaire (phrases en un clic, puis « Valider »). Avec un commentaire déjà tapé, le
+   * clic enregistre tout de suite, comme avant.
+   */
+  const [enAttente, setEnAttente] = useState<Resultat | null>(null);
+  const zoneCommentaire = useRef<HTMLTextAreaElement>(null);
+  const manque = commentaireManque(itvActive, commentaire);
   const choisir = (res: Resultat) => {
     if (verrouille) return;
     setErreur('');
     if (avecDateDe(res)) {
       // L'envoi promis : une date butoir proposée d'office (modifiable), pour ne pas ralentir la note.
       if (res.code === 'jointe_envoie' && !date) setDate(decalerJours(auj, DATE_BUTOIR_ENVOI_JOURS));
-      setAvecDate(res); return;
+      setEnAttente(null); setAvecDate(res); return;
     }
+    if (manque) { setAvecDate(null); setEnAttente(res); return; }
     onNoter(res.code, undefined, commentaire.trim(), options());
   };
+  const validerEnAttente = () => {
+    if (!enAttente || manque || verrouille) return;
+    onNoter(enAttente.code, undefined, commentaire.trim(), options());
+  };
+  /** Une phrase en un clic : elle remplace le commentaire, qui reste modifiable. */
+  const prendrePhrase = (p: string) => { setCommentaire(p); setErreur(''); zoneCommentaire.current?.focus(); };
   const enregistrerAvecDate = () => {
-    if (!avecDate) return;
+    if (!avecDate || verrouille) return;
+    if (manque) { setErreur('Ajoutez un commentaire.'); return; }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < auj) { setErreur('Indiquez une date à venir.'); return; }
     if (date > dateMax) { setErreur(`Au plus ${PLAFOND_SUSPENSION_JOURS} jours : jusqu’au ${formatDate(dateMax)}.`); return; }
     onNoter(avecDate.code, date, commentaire.trim(), options());
@@ -447,13 +482,16 @@ function CarteAppel({ t, etat, moi, auj, compteur, refe, aPrendre, resa, occupe,
         {sansAppel && !dejaFait && (
           <span role="status" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 600, color: 'var(--st-encours-fg)' }}>
             Sans appel : choisissez le résultat. Il ne comptera pas comme un appel.
-            <button onClick={() => setSansAppel(false)} style={{ ...lien, fontSize: 12.5 }}>Annuler</button>
+            {/* Annuler le « sans appel » ferme aussi un résultat en attente : sinon il se validerait comme un vrai appel. */}
+            <button onClick={() => { setSansAppel(false); setEnAttente(null); setAvecDate(null); setErreur(''); }} style={{ ...lien, fontSize: 12.5 }}>Annuler</button>
           </span>
         )}
       </p>
-      <textarea value={commentaire} onChange={e => setCommentaire(e.target.value)} rows={2} maxLength={1000}
-        placeholder="Commentaire (facultatif) : ce qu’elle a dit, ce qui est convenu" aria-label="Commentaire (facultatif)"
-        style={{ width: '100%', boxSizing: 'border-box', resize: 'vertical', padding: '8px 10px', borderRadius: 8, border: '1px solid var(--border)', fontFamily: 'inherit', fontSize: 13, color: 'var(--text)', marginBottom: 8 }} />
+      <textarea ref={zoneCommentaire} value={commentaire} onChange={e => { setCommentaire(e.target.value); setErreur(''); }} rows={2} maxLength={1000}
+        placeholder={itvActive ? 'Commentaire (obligatoire) : ce qu’elle a dit, ce qui est convenu' : 'Commentaire (facultatif) : ce qu’elle a dit, ce qui est convenu'}
+        aria-label={itvActive ? 'Commentaire (obligatoire)' : 'Commentaire (facultatif)'} aria-required={itvActive || undefined}
+        style={{ width: '100%', boxSizing: 'border-box', resize: 'vertical', padding: '8px 10px', borderRadius: 8, fontFamily: 'inherit', fontSize: 13, color: 'var(--text)', marginBottom: 8,
+                 border: `1px solid ${manque && (enAttente || avecDate) ? 'var(--st-attente-fg)' : 'var(--border)'}` }} />
       {/* Le mail qui part avec la note (démo : simulé ; réel : pas encore activé), et le report dans ORTHOP. */}
       <div style={{ display: 'grid', gap: 6, margin: '0 0 10px', padding: '8px 12px', background: '#f8fafc', border: '1px solid var(--border)', borderRadius: 'var(--r-md)', fontSize: 12.5, color: 'var(--text-2)' }}>
         <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: maquette && r.email && !etat.mail ? 'pointer' : 'default', opacity: maquette ? 1 : .7 }}>
@@ -468,17 +506,42 @@ function CarteAppel({ t, etat, moi, auj, compteur, refe, aPrendre, resa, occupe,
             </span>
           </span>
         </label>
-        <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer' }}>
-          <input type="checkbox" checked={orthop} onChange={e => { setOrthop(e.target.checked); if (dejaFait) onOrthop(e.target.checked); }} style={{ marginTop: 2 }} />
-          <span>
-            <strong style={{ color: 'var(--text)' }}>Noté aussi dans ORTHOP</strong>
-            <span style={{ display: 'block', color: 'var(--muted)' }}>Le tableau de bord n’écrit pas dans ORTHOP : reportez-y l’appel, puis cochez. Les appels non reportés sont comptés dans l’en-tête.</span>
+        {/* Intervention automatique (2026-12-14). Une note SUIVIE (`itv` non nul) montre l'état de
+            son intervention, même fonction coupée depuis ; la case revient si le serveur y a renoncé
+            (« Notée à la main »). Une note NON suivie (d'avant l'activation, pendant une coupure, d'une
+            collègue) garde la case d'aujourd'hui. Une note à venir, fonction active : l'annonce. */}
+        {!suivie && !(itvActive && !dejaFait) && (
+          <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer' }}>
+            <input type="checkbox" checked={orthop} onChange={e => { setOrthop(e.target.checked); if (dejaFait) onOrthop(e.target.checked); }} style={{ marginTop: 2 }} />
+            <span>
+              <strong style={{ color: 'var(--text)' }}>Noté aussi dans ORTHOP</strong>
+              <span style={{ display: 'block', color: 'var(--muted)' }}>Le tableau de bord n’écrit pas dans ORTHOP : reportez-y l’appel, puis cochez. Les appels non reportés sont comptés dans l’en-tête.</span>
+              {itvAllumee && !itvActive && !estAdmin && (
+                <span style={{ display: 'block', color: 'var(--st-attente-fg)', fontWeight: 600 }}>La création automatique n’est pas activée pour votre compte : continuez à créer vos interventions à la main.</span>
+              )}
+            </span>
+          </label>
+        )}
+        {itvActive && !dejaFait && (
+          <span style={{ color: 'var(--muted)' }}>
+            <strong style={{ color: 'var(--text)' }}>Intervention ORTHOP créée automatiquement</strong> avec le résultat et votre commentaire, dans la minute. Ne la créez pas à la main.
           </span>
-        </label>
+        )}
+        {suivie && itv && (
+          <span role="status" style={{ fontWeight: 600, color: itv.ton === 'ok' ? 'var(--st-ok-fg)' : itv.ton === 'alerte' ? 'var(--st-attente-fg)' : 'var(--muted)' }}>
+            {itv.ton === 'ok' ? '✓ ' : itv.ton === 'alerte' ? '⚠ ' : ''}{itv.texte}
+          </span>
+        )}
+        {suivie && itv?.aLaMain && (
+          <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer' }}>
+            <input type="checkbox" checked={orthop} onChange={e => { setOrthop(e.target.checked); onOrthop(e.target.checked); }} style={{ marginTop: 2 }} />
+            <strong style={{ color: 'var(--text)' }}>Notée à la main dans ORTHOP</strong>
+          </label>
+        )}
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
         {resultatsProposes(noteSansAppel).map(res => {
-          const choisi = avecDate?.code === res.code || (!avecDate && etat.resultat === res.code);
+          const choisi = avecDate?.code === res.code || enAttente?.code === res.code || (!avecDate && !enAttente && etat.resultat === res.code);
           const avecMail = maquette && mailAuto && Boolean(r.email) && !etat.mail && mailDe(res.code);
           return (
             <button key={res.code} onClick={() => choisir(res)} disabled={occupe || verrouille}
@@ -506,14 +569,36 @@ function CarteAppel({ t, etat, moi, auj, compteur, refe, aPrendre, resa, occupe,
             <input type="date" value={date} min={auj} max={dateMax} onChange={e => { setDate(e.target.value); setErreur(''); }}
               style={{ marginLeft: 6, minHeight: 32, padding: '0 8px', borderRadius: 8, border: '1px solid var(--border)', fontFamily: 'inherit' }} />
           </label>
-          <button onClick={enregistrerAvecDate} disabled={occupe} style={{ ...boutonPrincipal, minHeight: 34, fontSize: 12.5, opacity: occupe ? .6 : 1 }}>Enregistrer</button>
+          <button onClick={enregistrerAvecDate} disabled={occupe || verrouille} style={{ ...boutonPrincipal, minHeight: 34, fontSize: 12.5, opacity: occupe || verrouille ? .6 : 1 }}>Enregistrer</button>
           <button onClick={() => { setAvecDate(null); setErreur(''); }} style={{ border: 'none', background: 'none', color: 'var(--muted)', cursor: 'pointer', fontSize: 12.5, fontWeight: 600 }}>Annuler</button>
+          {itvActive && (
+            <span style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', flexBasis: '100%', fontSize: 12.5, color: 'var(--text-2)' }}>
+              Commentaire obligatoire :
+              {PHRASES_ITV[avecDate.code].map(p => <button key={p} type="button" onClick={() => prendrePhrase(p)} style={pucePhrase}>{p}</button>)}
+            </span>
+          )}
           <span style={{ fontSize: 12, color: 'var(--st-encours-fg)', flexBasis: '100%' }}>
             {avecDate.code === 'jointe_envoie'
               ? `Pas de relance jusqu’à cette date (proposée à ${DATE_BUTOIR_ENVOI_JOURS} jours, ${PLAFOND_SUSPENSION_JOURS} au plus). Si l’ordonnance n’est pas arrivée, elle revient le lendemain en « Rappel envoi promis ».`
               : `Les relances seront suspendues jusqu’à cette date (${PLAFOND_SUSPENSION_JOURS} jours au plus), puis elle reviendra en « Rappel » le lendemain.`}
           </span>
           {erreur && <span style={{ fontSize: 12.5, color: 'var(--st-echec-fg)' }}>{erreur}</span>}
+        </div>
+      )}
+
+      {/* Intervention automatique : le résultat choisi attend son commentaire. */}
+      {enAttente && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 10, padding: '10px 12px', background: 'var(--st-encours-bg)', border: '1px solid var(--st-encours-bd)', borderRadius: 'var(--r-md)' }}>
+          <span style={{ fontSize: 13, color: 'var(--text)', fontWeight: 600, flexBasis: '100%' }}>Commentaire obligatoire pour « {enAttente.libelle} » :</span>
+          {PHRASES_ITV[enAttente.code].map(p => <button key={p} type="button" onClick={() => prendrePhrase(p)} style={pucePhrase}>{p}</button>)}
+          <span style={{ flexBasis: '100%', height: 0 }} />
+          <button onClick={validerEnAttente} disabled={occupe || manque || verrouille}
+            title={manque ? 'Écrivez un commentaire, ou cliquez une phrase' : undefined}
+            style={{ ...boutonPrincipal, minHeight: 34, fontSize: 12.5, opacity: occupe || manque || verrouille ? .5 : 1, cursor: manque || verrouille ? 'not-allowed' : occupe ? 'wait' : 'pointer' }}>Valider</button>
+          <button onClick={() => { setEnAttente(null); setErreur(''); }} style={{ border: 'none', background: 'none', color: 'var(--muted)', cursor: 'pointer', fontSize: 12.5, fontWeight: 600 }}>Annuler</button>
+          <span style={{ fontSize: 12, color: 'var(--st-encours-fg)', flexBasis: '100%' }}>
+            Un clic sur une phrase remplit le commentaire, que vous pouvez compléter. Il sera recopié dans l’intervention ORTHOP de cet appel.
+          </span>
         </div>
       )}
 
@@ -703,6 +788,34 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
   const moiLogin = reel ? (serveur?.moi.login ?? user.username) : identiteDemo;
   /** Admin ou responsable facturation et recouvrement : elle attribue les mamans, n'en réserve pas. */
   const responsable = estResponsable(user.role);
+
+  /**
+   * L'INTERVENTION ORTHOP AUTOMATIQUE (2026-12-14, `itvEquipe.ts`). Tout vient de `etat` ; en démo
+   * (données de ce navigateur) et avec un serveur d'avant, rien ne change.
+   */
+  const itvActive = reel && serveur?.itv_active === true;
+  const itvAllumee = reel && serveur?.itv_allumee === true;
+  const itvs = reel ? serveur?.itvs : undefined;
+  /** Le départ de la création automatique pour mon compte : une note d'avant n'est jamais reprise. */
+  const itvDepuis = reel ? serveur?.itv_depuis : undefined;
+  // L'heure qui sert à dire « pas encore créée » après 5 minutes : relevée toutes les 30 s (jamais
+  // lue pendant le rendu).
+  const [horlogeItv, setHorlogeItv] = useState(() => Date.now());
+  useEffect(() => { const id = window.setInterval(() => setHorlogeItv(Date.now()), 30_000); return () => window.clearInterval(id); }, []);
+  const itvDe = (t: TacheEquipe): AffichageItv | null => {
+    const e = etats[t.cle];
+    if (!reel || !e?.resultat) return null;
+    return affichageItv({ itvActive, itv: itvDeLaTache(t.ids, itvs, e.faitLe), faitLe: e.faitLe, depuis: itvDepuis,
+                          aMoi: e.faitPar === identite, maintenant: horlogeItv });
+  };
+  // Tant qu'une de mes interventions est « en cours de création », on relit toutes les 5 s (au lieu
+  // de 20) : l'agent voit le numéro arriver. S'arrête dès qu'il n'y en a plus.
+  const itvAttendue = itvActive && file.taches.some(t => etats[t.cle]?.faitPar === identite && itvDe(t)?.ton === 'attente');
+  useEffect(() => {
+    if (!itvAttendue) return;
+    const id = window.setInterval(() => { void charger(); }, 5000);
+    return () => window.clearInterval(id);
+  }, [itvAttendue, charger]);
   const comptesEquipe = useMemo(() => (reel ? serveur?.equipe_comptes ?? [] : equipeDemo.map(n => ({ login: n, par: n }))), [reel, serveur, equipeDemo]);
   const dansLEquipeResa = comptesEquipe.some(c => c.login === moiLogin);
   const filtreActif: FiltreResa = filtre ?? (dansLEquipeResa ? 'miennes_et_libres' : 'toutes');
@@ -862,7 +975,7 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
     }
     setDernier({ cle: t.cle, nom: nomDe(t.r), libelle: (resultatParCode(code)?.libelle ?? code)
       + (date && code === 'jointe_envoie' ? `, date butoir le ${formatDate(date)}` : '')
-      + (options.orthop ? ' · noté dans ORTHOP' : '')
+      + (options.orthop && !itvActive ? ' · noté dans ORTHOP' : '')
       + (options.sansAppel ? ' · sans appel' : '')
       + (mailParti ? ` · mail « ${mailParti.objet} » envoyé (démonstration : rien n’est parti)` : '') });
     setInfo('');
@@ -1019,7 +1132,11 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
   const anc = compter(anciens);
   // (2026-12-08) Mes appels du jour pas encore reportés dans ORTHOP — UN par patiente, même à
   // plusieurs dossiers —, et la répartition de la file par conseillère attitrée.
-  const aReporterOrthop = fileJour.concat(anciens).filter(t => { const e = etats[t.cle]; return e?.resultat && e.faitPar === identite && !e.orthop; }).length;
+  // Intervention automatique : il ne reste à reporter que celles que le serveur a abandonnées.
+  const aReporterOrthop = fileJour.concat(anciens).filter(t => {
+    const e = etats[t.cle];
+    return e?.resultat && e.faitPar === identite && aReporterALaMain({ orthop: Boolean(e.orthop), itv: itvDe(t) });
+  }).length;
   const repartitionResa = avecResa ? repartitionReservations(fileJour, resa, etats) : null;
   const repartition = attribution && !avecResa ? equipe.map(nom => {
     const siennes = fileJour.filter(t => refeDe(t) === nom);
@@ -1070,9 +1187,20 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
           {/* Le report dans ORTHOP (2026-12-08), et en démo le mail parti avec la note. */}
           <span style={{ display: 'flex', gap: 8, marginTop: 3, fontSize: 11.5, whiteSpace: 'nowrap' }}>
             {!reel && e?.mail && <span title={`Mail « ${e.mail.objet} » envoyé à ${heure(e.mail.le)}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: 'var(--st-ok-fg)' }}><Mail size={11} /> mail</span>}
-            {e?.orthop
-              ? <span style={{ color: 'var(--st-ok-fg)' }}>ORTHOP ✓</span>
-              : <span title="Pas encore reporté dans ORTHOP : ouvrez la fiche pour cocher" style={{ color: 'var(--st-attente-fg)', fontWeight: 600 }}>ORTHOP à reporter</span>}
+            {(() => {
+              // Intervention automatique (2026-12-14) : son état remplace « ORTHOP ✓ / à reporter ».
+              const a = itvDe(t);
+              if (a) {
+                return a.aLaMain && e?.orthop
+                  ? <span style={{ color: 'var(--st-ok-fg)' }}>ORTHOP ✓ (à la main)</span>
+                  : <span title={a.texte} style={{ color: a.ton === 'ok' ? 'var(--st-ok-fg)' : a.ton === 'alerte' ? 'var(--st-attente-fg)' : 'var(--muted)', fontWeight: a.ton === 'alerte' ? 600 : undefined }}>{a.court}</span>;
+              }
+              // Active pour moi, mais rien à dire de cette note (celle d'une collègue, sans intervention connue).
+              if (itvActive && e?.faitPar !== identite) return null;
+              return e?.orthop
+                ? <span style={{ color: 'var(--st-ok-fg)' }}>ORTHOP ✓</span>
+                : <span title="Pas encore reporté dans ORTHOP : ouvrez la fiche pour cocher" style={{ color: 'var(--st-attente-fg)', fontWeight: 600 }}>ORTHOP à reporter</span>;
+            })()}
           </span>
           {avecRelais && (
             <span style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 3, fontSize: 11.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
@@ -1149,6 +1277,12 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
       {dernierIci && (
         <p style={{ display: 'flex', alignItems: 'center', gap: 6, margin: '0 0 10px', fontSize: 13, color: 'var(--st-ok-fg)' }}>
           <CheckCircle2 size={15} /> Enregistré : {dernierIci.nom} — {dernierIci.libelle}.
+          {(() => {
+            // Intervention automatique : où en est celle de cette note.
+            const tDernier = parCle.get(dernierIci.cle);
+            const a = tDernier ? itvDe(tDernier) : null;
+            return a ? <span role="status" style={{ fontWeight: 600, color: a.ton === 'ok' ? 'var(--st-ok-fg)' : a.ton === 'alerte' ? 'var(--st-attente-fg)' : 'var(--muted)' }}>{a.texte}{a.ton === 'ok' ? '.' : ''}</span> : null;
+          })()}
           {parCle.get(dernierIci.cle) && <button onClick={() => setCourantCle(dernierIci.cle)} style={{ ...lien, fontSize: 13 }}>Modifier</button>}
         </p>
       )}
@@ -1169,6 +1303,7 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
             return null;
           }}
           maquette={!reel}
+          itvActive={itvActive} itvAllumee={itvAllumee} itv={itvDe(courant)} estAdmin={user.role === 'admin'}
           onOrthop={v => cocherOrthop(courant, v)}
           onMail={(modele, objet) => majTache(courant.cle, e => ({ ...e, mail: { modele, objet, le: new Date().toISOString(), auto: false } }))}
           onAppeler={() => noterAppel(courant)}

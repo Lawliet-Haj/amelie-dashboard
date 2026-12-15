@@ -16,7 +16,7 @@ import type { AuthUser } from '../types';
 import { Chip } from '../ui';
 import { formatDateTime } from '../lib/format';
 import {
-  lireReglages, reglerReglage, peutRegler, type Reglage,
+  lireReglages, reglerReglage, peutRegler, reglagesModifiables, type Reglage,
 } from '../lib/reglages';
 
 /** Où chaque paramètre agit réellement. Sert à justifier sa présence à l'écran. */
@@ -63,7 +63,8 @@ export function ParametresView({ user }: { user: AuthUser }) {
   // Les interrupteurs se pilotent depuis les écrans Recouvrement et Facturation, où le
   // contexte est visible. Ici on les montre en lecture seule, pour que l'état soit lisible
   // d'un coup d'œil sans avoir à ouvrir les deux modules.
-  const valeurs = useMemo(() => (reglages || []).filter(r => r.type !== 'bool'), [reglages]);
+  // La mémoire d'un workflow (`memoire`) n'est jamais proposée : voir `reglagesModifiables`.
+  const valeurs = useMemo(() => reglagesModifiables(reglages || []), [reglages]);
   const interrupteurs = useMemo(() => (reglages || []).filter(r => r.type === 'bool'), [reglages]);
 
   const enregistrer = async (r: Reglage, valeurExplicite?: string) => {

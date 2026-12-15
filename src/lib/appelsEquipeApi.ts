@@ -20,6 +20,7 @@ import {
 } from './appelsEquipe';
 import { historiquePatiente, type HistoriquePatiente } from './controleApi';
 import { jourLocal } from './format';
+import type { ItvEquipe } from './itvEquipe';
 
 const API_BASE = 'https://n8n.srv778935.hstgr.cloud';
 
@@ -76,6 +77,19 @@ export interface EtatServeur {
    */
   reservations?: Record<string, Reservation>;
   equipe_comptes?: { login: string; par: string }[];
+  /**
+   * L'INTERVENTION ORTHOP AUTOMATIQUE (2026-12-14) — voir `itvEquipe.ts`. `itv_active` : allumée ET
+   * activée pour mon compte ; `itv_allumee` : allumée, pour qui que ce soit ; `itvs` : la dernière
+   * intervention du jour, par dossier (`relance_id`). Absents d'un serveur d'avant : l'écran ne change pas.
+   */
+  itv_active?: boolean;
+  itv_allumee?: boolean;
+  itvs?: Record<string, ItvEquipe>;
+  /**
+   * Le départ de la création automatique pour mon compte (ISO, plus tardif de l'allumage et de
+   * l'activation du compte) : une note d'avant n'est jamais reprise, l'écran lui garde la case.
+   */
+  itv_depuis?: string;
 }
 
 /**

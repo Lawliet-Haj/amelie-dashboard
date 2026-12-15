@@ -584,7 +584,7 @@ function PilotageEquipe({ user, reel, auj, identite: identiteLocale, taches, rel
     if (!etatFile) return null;
     // Les bascules J+30 sont encore une maquette locale : celles de ce navigateur, comme « Mes appels ».
     // L'équipe vient du serveur (absente d'un serveur d'avant le 2026-12-08 : pas de répartition).
-    return avanceeFile(relancesFile, etatFile.jour, etatVersDemo(etatFile, relancesFile, lireDemo().basculees), etatFile.equipe);
+    return avanceeFile(relancesFile, etatFile.jour, etatVersDemo(etatFile, relancesFile, lireDemo().basculees), etatFile.equipe, false, etatFile.itvs);
   }, [reel, relancesFile, etatFile, auj, identiteLocale]);
 
   const demo = useMemo(() => (reel ? null : statsDemo(taches, relances, b.du, b.au, identiteLocale)), [reel, taches, relances, b.du, b.au, identiteLocale]);

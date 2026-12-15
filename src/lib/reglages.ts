@@ -37,7 +37,18 @@ export type CleReglage = 'recouvrement' | 'facturation';
  * une clé absente laisse donc l'alerte ACTIVE. Pour une alerte, le silence est le pire état
  * — même parti que l'alerte de crédits Brevo, où une lecture qui échoue alerte aussi.
  */
-export type TypeReglage = 'bool' | 'nombre' | 'texte' | 'oui_non';
+export type TypeReglage = 'bool' | 'nombre' | 'texte' | 'oui_non' | 'memoire';
+
+/**
+ * Les réglages que l'écran Paramètres propose de modifier. Hors liste :
+ * - `bool` : les pauses, pilotées depuis les écrans métier (affichées à part, en lecture seule) ;
+ * - `memoire` (2026-12-14) : ce qu'un workflow écrit pour lui-même — `itv_equipe_depuis`, l'heure
+ *   d'allumage des interventions ORTHOP automatiques. La modifier à la main ferait rattraper (ou
+ *   oublier) des notes : jamais un champ à saisir.
+ */
+export function reglagesModifiables(liste: Reglage[]): Reglage[] {
+  return liste.filter(r => r.type !== 'bool' && r.type !== 'memoire');
+}
 
 export interface Reglage {
   cle: CleReglage | string;
