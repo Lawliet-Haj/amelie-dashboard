@@ -31,6 +31,7 @@ import { ParcoursPatiente } from './ParcoursPatiente';
 import { ApercuMailEquipe } from './ApercuMailEquipe';
 import { CarteSynchro, LigneSynchro } from './SynchroEquipe';
 import { useSynchroEquipe } from '../lib/useSynchroEquipe';
+import { uneSeuleALaFois, CADENCE_ETAT_MS, CADENCE_ITV_ATTENDUE_MS } from '../lib/relecture';
 import { ReserverMamans, type IssueReservation } from './ReserverMamans';
 
 /**
@@ -714,14 +715,16 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
   useEffect(() => { const id = window.setInterval(() => setTic(n => n + 1), 30_000); return () => window.clearInterval(id); }, []);
 
   // ── Réel : l'état vient du serveur, relu toutes les 20 s pour voir l'avancée des collègues ──
-  const charger = useCallback(async () => {
+  // ⚠️ Une seule lecture à la fois (`relecture.ts`) : sous la pointe de 12h30 le 15/12, les relectures
+  // s'empilaient sur n8n et l'enfonçaient.
+  const charger = useMemo(() => uneSeuleALaFois(async () => {
     const r = await lireEtatEquipe(user.token);
     if (r.ok) { setServeur(r.data); setErreurLecture(''); } else setErreurLecture(r.erreur);
-  }, [user.token]);
+  }), [user.token]);
   useEffect(() => {
     if (!reel) return;
     const premier = window.setTimeout(() => { void charger(); }, 0);
-    const id = window.setInterval(() => { void charger(); }, 20_000);
+    const id = window.setInterval(() => { void charger(); }, CADENCE_ETAT_MS);
     return () => { window.clearTimeout(premier); window.clearInterval(id); };
   }, [reel, charger]);
   /**
@@ -808,12 +811,13 @@ export function AppelsEquipe({ relances, user, onSorties, onSynchronise }: {
     return affichageItv({ itvActive, itv: itvDeLaTache(t.ids, itvs, e.faitLe), faitLe: e.faitLe, depuis: itvDepuis,
                           aMoi: e.faitPar === identite, maintenant: horlogeItv });
   };
-  // Tant qu'une de mes interventions est « en cours de création », on relit toutes les 5 s (au lieu
-  // de 20) : l'agent voit le numéro arriver. S'arrête dès qu'il n'y en a plus.
+  // Tant qu'une de mes interventions est « en cours de création », on relit toutes les 10 s (au lieu
+  // de 20) : l'agent voit le numéro arriver. S'arrête dès qu'il n'y en a plus. ⚠️ 5 s le 15/12 au
+  // matin : avec les relectures qui s'empilaient, c'était trop pour n8n à la pointe de 12h30.
   const itvAttendue = itvActive && file.taches.some(t => etats[t.cle]?.faitPar === identite && itvDe(t)?.ton === 'attente');
   useEffect(() => {
     if (!itvAttendue) return;
-    const id = window.setInterval(() => { void charger(); }, 5000);
+    const id = window.setInterval(() => { void charger(); }, CADENCE_ITV_ATTENDUE_MS);
     return () => window.clearInterval(id);
   }, [itvAttendue, charger]);
   const comptesEquipe = useMemo(() => (reel ? serveur?.equipe_comptes ?? [] : equipeDemo.map(n => ({ login: n, par: n }))), [reel, serveur, equipeDemo]);

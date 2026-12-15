@@ -27,11 +27,19 @@ export function useSynchroEquipe(token: string, actif: boolean, onSynchronise?: 
     if (nouvelles.length) rappel.current?.();
   }, []);
 
-  const lire = useCallback(async () => {
+  // ⚠️ Une seule lecture à la fois (2026-12-15, même règle que `uneSeuleALaFois` de `relecture.ts`) :
+  // sous la pointe de 12h30, les lectures de l'état s'empilaient sur n8n. Tant qu'une lecture est en
+  // cours, on rend la MÊME promesse ; une lecture qui échoue libère la place.
+  const enLecture = useRef<Promise<void> | null>(null);
+  const lireUneFois = useCallback(async () => {
     const r = await lireSynchro(token);
     if (r.ok) { appliquer(r.data); setErreur(''); }
     else { setErreur(r.erreur); if (r.data) appliquer(r.data); }
   }, [token, appliquer]);
+  const lire = useCallback(() => {
+    enLecture.current ??= lireUneFois().finally(() => { enLecture.current = null; });
+    return enLecture.current;
+  }, [lireUneFois]);
 
   const enCours = Boolean(etat?.en_cours);
   useEffect(() => {

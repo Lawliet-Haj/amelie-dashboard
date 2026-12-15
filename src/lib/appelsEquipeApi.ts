@@ -155,8 +155,14 @@ export function reattribuerFiches(token: string, d: { benefs?: string[]; de?: st
     { modifiees: 0 }, (x, y) => ({ modifiees: x.modifiees + Number(y.modifiees || 0) }));
 }
 
+/**
+ * La lecture de « Mes appels » attend 45 s (comme la liste des relances) : sous la pointe de 12h30,
+ * n8n a mis jusqu'à 70 s le 15/12, et l'écran s'ouvrait sur « délai dépassé ». Les relectures, elles,
+ * ne s'empilent plus (`relecture.ts`).
+ */
+export const DELAI_LECTURE_ETAT_MS = 45_000;
 export function lireEtatEquipe(token: string) {
-  return poster<EtatServeur>(token, { action: 'etat' });
+  return poster<EtatServeur>(token, { action: 'etat' }, DELAI_LECTURE_ETAT_MS);
 }
 export function prendreDossier(token: string, relanceId: number, jourParcours: number) {
   return poster<{ ligne: LigneEquipe }>(token, { action: 'prendre', relance_id: relanceId, jour_parcours: jourParcours });
